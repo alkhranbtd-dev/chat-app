@@ -1,384 +1,289 @@
-/**
- * شات — خادم المحادثات والمراسلات الحقيقي
- * Real-time chat server with authentication + Socket.io
- */
-
 const express = require('express');
 const http = require('http');
-const { Server } = require('socket.io');
 const path = require('path');
-const fs = require('fs');
+const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
-const { v4: uuidv4 } = require('uuid');
-const cors = require('cors');
+const { Server } = require('socket.io');
+const { createClient } = require('@supabase/supabase-js');
 
-const PORT = process.env.PORT || 3000;
-const JWT_SECRET = process.env.JWT_SECRET || require('crypto').randomBytes(32).toString('hex');
-const DATA_DIR = path.join(__dirname, 'data');
-const USERS_FILE = path.join(DATA_DIR, 'users.json');
-const CHATS_FILE = path.join(DATA_DIR, 'chats.json');
-const MESSAGES_FILE = path.join(DATA_DIR, 'messages.json');
-
-// ========== Storage helpers ==========
-function ensureDataDir() {
-  if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
-  if (!fs.existsSync(USERS_FILE)) fs.writeFileSync(USERS_FILE, '[]');
-  if (!fs.existsSync(CHATS_FILE)) fs.writeFileSync(CHATS_FILE, '[]');
-  if (!fs.existsSync(MESSAGES_FILE)) fs.writeFileSync(MESSAGES_FILE, '{}');
+let { SUPABASE_URL, SUPABASE_SERVICE_KEY, JWT_SECRET } = process.env;
+SUPABASE_URL = (SUPABASE_URL || '').trim().replace(/\/+$/, '');
+if (SUPABASE_URL && !/^https?:\/\//.test(SUPABASE_URL)) SUPABASE_URL = 'https://' + SUPABASE_URL;
+SUPABASE_SERVICE_KEY = (SUPABASE_SERVICE_KEY || '').trim();
+if (!SUPABASE_URL || !SUPABASE_SERVICE_KEY || !JWT_SECRET) {
+  console.error('ناقص: SUPABASE_URL أو SUPABASE_SERVICE_KEY أو JWT_SECRET في Environment');
+  process.exit(1);
 }
+const sb = createClient(SUPABASE_URL, SUPABASE_SERVICE_KEY, {
+  auth: { persistSession: false, autoRefreshToken: false }
+});
 
-function readJSON(file) {
-  try {
-    return JSON.parse(fs.readFileSync(file, 'utf8'));
-  } catch {
-    return file.endsWith('messages.json') ? {} : [];
-  }
-}
-
-function writeJSON(file, data) {
-  fs.writeFileSync(file, JSON.stringify(data, null, 2));
-}
-
-ensureDataDir();
-
-// ========== Express + Socket.io ==========
 const app = express();
 const server = http.createServer(app);
-const io = new Server(server, {
-  cors: { origin: '*', methods: ['GET', 'POST'] }
-});
+const io = new Server(server, { maxHttpBufferSize: 1e6 });
+app.use(express.json({ limit: '1mb' }));
 
-app.use(cors());
-app.use(express.json());
-['index.html','app.js','style.css'].forEach(f => {
-  app.get('/' + (f === 'index.html' ? '' : f), (req, res) => res.sendFile(path.join(__dirname, f)));
-});
+const FILES = {
+  '/': 'index.html', '/app.js': 'app.js', '/style.css': 'style.css',
+  '/manifest.json': 'manifest.json', '/sw.js': 'sw.js',
+  '/icon-192.png': 'icon-192.png', '/icon-512.png': 'icon-512.png'
+};
+for (const [route, file] of Object.entries(FILES)) {
+  app.get(route, (req, res) => res.sendFile(path.join(__dirname, file)));
+}
 
-// Online users map: userId -> socketId
-const onlineUsers = new Map();
+const sign = u => jwt.sign({ id: u.id }, JWT_SECRET, { expiresIn: '180d' });
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-// ========== Auth middleware ==========
-function authMiddleware(req, res, next) {
-  const header = req.headers.authorization;
-  if (!header || !header.startsWith('Bearer ')) {
-    return res.status(401).json({ error: 'غير مصرح' });
-  }
+async function auth(req, res, next) {
   try {
-    const token = header.slice(7);
-    req.user = jwt.verify(token, JWT_SECRET);
+    const t = (req.headers.authorization || '').replace('Bearer ', '');
+    const p = jwt.verify(t, JWT_SECRET);
+    const { data } = await sb.from('users').select('id,name,email').eq('id', p.id).maybeSingle();
+    if (!data) return res.status(401).json({ error: 'انتهت الجلسة' });
+    req.user = data;
     next();
-  } catch {
-    return res.status(401).json({ error: 'انتهت صلاحية الجلسة' });
+  } catch (e) {
+    res.status(401).json({ error: 'انتهت الجلسة' });
   }
 }
 
-function signToken(user) {
-  return jwt.sign(
-    { id: user.id, username: user.username, name: user.name },
-    JWT_SECRET,
-    { expiresIn: '7d' }
-  );
+async function isMember(uid, convId) {
+  if (!convId) return false;
+  const { data } = await sb.from('members').select('user_id')
+    .eq('conv_id', convId).eq('user_id', uid).maybeSingle();
+  return !!data;
 }
 
-// ========== API Routes ==========
+function joinAndNotify(convId, userIds) {
+  for (const uid of userIds) {
+    io.in('user:' + uid).socketsJoin('conv:' + convId);
+    io.to('user:' + uid).emit('conv:new', { id: convId });
+  }
+}
 
-// تسجيل حساب جديد
+/* ---------- الحسابات ---------- */
 app.post('/api/register', async (req, res) => {
-  let { username, password, name } = req.body;
-  username = (username || '').trim().toLowerCase();
-  if (!username || !password || !name) {
-    return res.status(400).json({ error: 'جميع الحقول مطلوبة' });
-  }
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(username)) {
-    return res.status(400).json({ error: 'أدخل بريدًا إلكترونيًا صحيحًا' });
-  }
-  if (password.length < 6) {
-    return res.status(400).json({ error: 'كلمة المرور قصيرة جداً' });
-  }
-
-  const users = readJSON(USERS_FILE);
-  if (users.find(u => u.username.toLowerCase() === username.toLowerCase())) {
-    return res.status(400).json({ error: 'اسم المستخدم مستخدم مسبقاً' });
-  }
-
-  const hash = await bcrypt.hash(password, 10);
-  const user = {
-    id: uuidv4(),
-    username: username.trim(),
-    name: name.trim(),
-    password: hash,
-    avatar: name.trim().charAt(0),
-    createdAt: new Date().toISOString()
-  };
-  users.push(user);
-  writeJSON(USERS_FILE, users);
-
-  const token = signToken(user);
-  res.json({
-    token,
-    user: { id: user.id, username: user.username, name: user.name, avatar: user.avatar }
-  });
+  const name = String(req.body.name || '').trim().slice(0, 50);
+  const email = String(req.body.email || '').trim().toLowerCase();
+  const pw = String(req.body.password || '');
+  if (!name || !EMAIL_RE.test(email)) return res.status(400).json({ error: 'أدخل اسمك وبريدًا إلكترونيًا صحيحًا' });
+  if (pw.length < 6) return res.status(400).json({ error: 'كلمة السر يجب أن تكون 6 أحرف على الأقل' });
+  const pass_hash = await bcrypt.hash(pw, 10);
+  const { data, error } = await sb.from('users').insert({ name, email, pass_hash })
+    .select('id,name,email').single();
+  if (error) return res.status(400).json({ error: error.code === '23505' ? 'هذا البريد مسجَّل من قبل' : 'تعذّر إنشاء الحساب' });
+  res.json({ token: sign(data), user: data });
 });
 
-// تسجيل الدخول
 app.post('/api/login', async (req, res) => {
-  const { password } = req.body;
-  const username = (req.body.username || '').trim().toLowerCase();
-  if (!username || !password) {
-    return res.status(400).json({ error: 'أدخل اسم المستخدم وكلمة المرور' });
-  }
+  const email = String(req.body.email || '').trim().toLowerCase();
+  const pw = String(req.body.password || '');
+  const { data } = await sb.from('users').select('id,name,email,pass_hash').eq('email', email).maybeSingle();
+  if (!data || !(await bcrypt.compare(pw, data.pass_hash))) return res.status(400).json({ error: 'البريد أو كلمة السر غير صحيحة' });
+  res.json({ token: sign(data), user: { id: data.id, name: data.name, email: data.email } });
+});
 
-  const users = readJSON(USERS_FILE);
-  const user = users.find(u => u.username.toLowerCase() === username.toLowerCase());
-  if (!user) {
-    return res.status(401).json({ error: 'اسم المستخدم أو كلمة المرور غير صحيحة' });
-  }
+app.get('/api/me', auth, (req, res) => res.json(req.user));
 
-  const ok = await bcrypt.compare(password, user.password);
-  if (!ok) {
-    return res.status(401).json({ error: 'اسم المستخدم أو كلمة المرور غير صحيحة' });
-  }
+app.get('/api/config', (req, res) => {
+  let iceServers = [{ urls: 'stun:stun.l.google.com:19302' }, { urls: 'stun:stun1.l.google.com:19302' }];
+  try { if (process.env.ICE_SERVERS) iceServers = iceServers.concat(JSON.parse(process.env.ICE_SERVERS)); } catch (e) {}
+  res.json({ iceServers });
+});
 
-  const token = signToken(user);
-  res.json({
-    token,
-    user: { id: user.id, username: user.username, name: user.name, avatar: user.avatar }
+app.get('/api/users/search', auth, async (req, res) => {
+  const email = String(req.query.email || '').trim().toLowerCase();
+  if (!EMAIL_RE.test(email) || email === req.user.email) return res.json([]);
+  const { data } = await sb.from('users').select('id,name').eq('email', email);
+  res.json(data || []);
+});
+
+/* ---------- المحادثات ---------- */
+async function convList(uid) {
+  const { data: mem } = await sb.from('members').select('conv_id').eq('user_id', uid);
+  const ids = (mem || []).map(m => m.conv_id);
+  if (!ids.length) return [];
+  const [{ data: convs }, { data: allm }] = await Promise.all([
+    sb.from('conversations').select('id,kind,name,created_at').in('id', ids),
+    sb.from('members').select('conv_id,users(id,name)').in('conv_id', ids)
+  ]);
+  const lasts = await Promise.all(ids.map(id =>
+    sb.from('messages').select('kind,body,sender_id,created_at').eq('conv_id', id)
+      .order('created_at', { ascending: false }).limit(1)));
+  const out = (convs || []).map(c => {
+    const members = (allm || []).filter(m => m.conv_id === c.id && m.users).map(m => m.users);
+    const last = (lasts[ids.indexOf(c.id)].data || [])[0] || null;
+    let name = c.name;
+    if (c.kind === 'dm') { const o = members.find(u => u.id !== uid); name = o ? o.name : 'محادثة'; }
+    return { id: c.id, kind: c.kind, name, members, last, created_at: c.created_at };
   });
-});
+  out.sort((a, b) => new Date((b.last || b).created_at) - new Date((a.last || a).created_at));
+  return out;
+}
 
-// الملف الشخصي الحالي
-app.get('/api/me', authMiddleware, (req, res) => {
-  const users = readJSON(USERS_FILE);
-  const user = users.find(u => u.id === req.user.id);
-  if (!user) return res.status(404).json({ error: 'المستخدم غير موجود' });
-  res.json({ id: user.id, username: user.username, name: user.name, avatar: user.avatar });
-});
+app.get('/api/conversations', auth, async (req, res) => res.json(await convList(req.user.id)));
 
-// البحث عن مستخدمين
-app.get('/api/users/search', authMiddleware, (req, res) => {
-  const q = (req.query.q || '').trim().toLowerCase();
-  if (!q) return res.json([]);
-
-  const users = readJSON(USERS_FILE);
-  const results = users
-    .filter(u => u.id !== req.user.id && (
-      q.includes('@')
-        ? u.username.toLowerCase() === q
-        : u.name.toLowerCase().includes(q)
-    ))
-    .slice(0, 20)
-    .map(u => ({
-      id: u.id,
-      username: u.username,
-      name: u.name,
-      avatar: u.avatar,
-      online: onlineUsers.has(u.id)
-    }));
-
-  res.json(results);
-});
-
-// قائمة المحادثات
-app.get('/api/chats', authMiddleware, (req, res) => {
-  const chats = readJSON(CHATS_FILE);
-  const messages = readJSON(MESSAGES_FILE);
-  const users = readJSON(USERS_FILE);
-
-  const myChats = chats
-    .filter(c => c.members.includes(req.user.id))
-    .map(c => {
-      const otherId = c.members.find(m => m !== req.user.id);
-      const other = users.find(u => u.id === otherId);
-      const msgs = messages[c.id] || [];
-      const last = msgs[msgs.length - 1];
-      return {
-        id: c.id,
-        other: other ? {
-          id: other.id,
-          username: other.username,
-          name: other.name,
-          avatar: other.avatar,
-          online: onlineUsers.has(other.id)
-        } : { id: otherId, name: 'مستخدم محذوف', avatar: '?', username: '?' },
-        lastMessage: last ? {
-          text: last.text,
-          time: last.time,
-          senderId: last.senderId
-        } : null,
-        updatedAt: c.updatedAt
-      };
-    })
-    .sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt));
-
-  res.json(myChats);
-});
-
-// إنشاء محادثة أو جلبها إن وُجدت
-app.post('/api/chats', authMiddleware, (req, res) => {
-  const { userId } = req.body;
-  if (!userId) return res.status(400).json({ error: 'userId مطلوب' });
-  if (userId === req.user.id) return res.status(400).json({ error: 'لا يمكن محادثة نفسك' });
-
-  const users = readJSON(USERS_FILE);
-  const other = users.find(u => u.id === userId);
-  if (!other) return res.status(404).json({ error: 'المستخدم غير موجود' });
-
-  const chats = readJSON(CHATS_FILE);
-  let chat = chats.find(c =>
-    c.members.includes(req.user.id) && c.members.includes(userId)
-  );
-
-  if (!chat) {
-    chat = {
-      id: uuidv4(),
-      members: [req.user.id, userId],
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString()
-    };
-    chats.push(chat);
-    writeJSON(CHATS_FILE, chats);
-
-    const messages = readJSON(MESSAGES_FILE);
-    messages[chat.id] = [];
-    writeJSON(MESSAGES_FILE, messages);
-  }
-
-  res.json({
-    id: chat.id,
-    other: {
-      id: other.id,
-      username: other.username,
-      name: other.name,
-      avatar: other.avatar,
-      online: onlineUsers.has(other.id)
+app.post('/api/conversations/dm', auth, async (req, res) => {
+  const other = req.body.userId;
+  if (!other || other === req.user.id) return res.status(400).json({ error: 'طلب غير صحيح' });
+  const { data: ou } = await sb.from('users').select('id').eq('id', other).maybeSingle();
+  if (!ou) return res.status(404).json({ error: 'المستخدم غير موجود' });
+  const key = [req.user.id, other].sort().join('_');
+  let { data: c } = await sb.from('conversations').select('id').eq('dm_key', key).maybeSingle();
+  if (!c) {
+    const r = await sb.from('conversations').insert({ kind: 'dm', dm_key: key, created_by: req.user.id }).select('id').single();
+    c = r.data;
+    if (!c) {
+      const again = await sb.from('conversations').select('id').eq('dm_key', key).maybeSingle();
+      c = again.data;
+      if (!c) return res.status(500).json({ error: 'تعذّر إنشاء المحادثة' });
+    } else {
+      await sb.from('members').insert([{ conv_id: c.id, user_id: req.user.id }, { conv_id: c.id, user_id: other }]);
+      joinAndNotify(c.id, [req.user.id, other]);
     }
-  });
-});
-
-// رسائل محادثة
-app.get('/api/chats/:chatId/messages', authMiddleware, (req, res) => {
-  const chats = readJSON(CHATS_FILE);
-  const chat = chats.find(c => c.id === req.params.chatId);
-  if (!chat || !chat.members.includes(req.user.id)) {
-    return res.status(403).json({ error: 'غير مسموح' });
   }
-
-  const messages = readJSON(MESSAGES_FILE);
-  res.json(messages[chat.id] || []);
+  res.json({ id: c.id });
 });
 
-// ========== Socket.io ==========
-io.use((socket, next) => {
-  const token = socket.handshake.auth?.token;
-  if (!token) return next(new Error('غير مصرح'));
+app.post('/api/conversations/group', auth, async (req, res) => {
+  const name = String(req.body.name || '').trim().slice(0, 60);
+  const emails = [...new Set((req.body.emails || []).map(e => String(e).trim().toLowerCase()).filter(e => EMAIL_RE.test(e)))];
+  if (!name) return res.status(400).json({ error: 'اكتب اسم المجموعة' });
+  const { data: found } = emails.length ? await sb.from('users').select('id,email').in('email', emails) : { data: [] };
+  const ids = [...new Set([req.user.id, ...(found || []).map(u => u.id)])];
+  const { data: c, error } = await sb.from('conversations').insert({ kind: 'group', name, created_by: req.user.id }).select('id').single();
+  if (error) return res.status(500).json({ error: 'تعذّر إنشاء المجموعة' });
+  await sb.from('members').insert(ids.map(user_id => ({ conv_id: c.id, user_id })));
+  joinAndNotify(c.id, ids);
+  const got = new Set((found || []).map(u => u.email));
+  res.json({ id: c.id, notFound: emails.filter(e => !got.has(e)) });
+});
+
+app.post('/api/conversations/:id/members', auth, async (req, res) => {
+  const convId = req.params.id;
+  if (!(await isMember(req.user.id, convId))) return res.status(403).json({ error: 'غير مسموح' });
+  const { data: c } = await sb.from('conversations').select('kind').eq('id', convId).maybeSingle();
+  if (!c || c.kind !== 'group') return res.status(400).json({ error: 'ليست مجموعة' });
+  const email = String(req.body.email || '').trim().toLowerCase();
+  const { data: u } = await sb.from('users').select('id,name').eq('email', email).maybeSingle();
+  if (!u) return res.status(404).json({ error: 'لا يوجد حساب بهذا البريد' });
+  await sb.from('members').upsert({ conv_id: convId, user_id: u.id });
+  joinAndNotify(convId, [u.id]);
+  io.to('conv:' + convId).emit('conv:changed', { id: convId });
+  res.json({ ok: true, name: u.name });
+});
+
+app.get('/api/conversations/:id/messages', auth, async (req, res) => {
+  if (!(await isMember(req.user.id, req.params.id))) return res.status(403).json({ error: 'غير مسموح' });
+  let q = sb.from('messages').select('id,conv_id,sender_id,kind,body,media_url,duration,created_at')
+    .eq('conv_id', req.params.id).order('created_at', { ascending: false }).limit(60);
+  if (req.query.before) q = q.lt('created_at', req.query.before);
+  const { data } = await q;
+  res.json((data || []).reverse());
+});
+
+/* ---------- رفع الملفات ---------- */
+app.post('/api/upload', auth, express.raw({ type: () => true, limit: '30mb' }), async (req, res) => {
+  if (!Buffer.isBuffer(req.body) || !req.body.length) return res.status(400).json({ error: 'ملف فارغ' });
+  const type = String(req.headers['content-type'] || 'application/octet-stream').split(';')[0].trim();
+  const ext = (type.split('/')[1] || 'bin').replace(/[^a-z0-9]/gi, '').slice(0, 8) || 'bin';
+  const file = `${req.user.id}/${crypto.randomUUID()}.${ext}`;
+  const { error } = await sb.storage.from('media').upload(file, req.body, { contentType: type });
+  if (error) return res.status(500).json({ error: 'تعذّر رفع الملف' });
+  res.json({ url: sb.storage.from('media').getPublicUrl(file).data.publicUrl });
+});
+
+/* ---------- الاتصال اللحظي ---------- */
+const callRooms = new Map(); // convId -> Map(userId -> socketId)
+
+io.use(async (socket, next) => {
   try {
-    socket.user = jwt.verify(token, JWT_SECRET);
+    const p = jwt.verify(socket.handshake.auth.token, JWT_SECRET);
+    const { data } = await sb.from('users').select('id,name').eq('id', p.id).maybeSingle();
+    if (!data) return next(new Error('auth'));
+    socket.user = data;
     next();
-  } catch {
-    next(new Error('انتهت صلاحية الجلسة'));
-  }
+  } catch (e) { next(new Error('auth')); }
 });
 
-io.on('connection', (socket) => {
-  const userId = socket.user.id;
-  onlineUsers.set(userId, socket.id);
+io.on('connection', socket => {
+  const uid = socket.user.id;
+  const joined = new Set();
 
-  // إشعار الآخرين بأن المستخدم متصل
-  socket.broadcast.emit('user:online', { userId });
-
-  // الانضمام لغرف المحادثات الخاصة بالمستخدم
-  const chats = readJSON(CHATS_FILE);
-  chats
-    .filter(c => c.members.includes(userId))
-    .forEach(c => socket.join(c.id));
-
-  // إرسال رسالة
-  socket.on('message:send', (payload, callback) => {
+  socket.on('message:send', async (p, ack) => {
     try {
-      const { chatId, text } = payload;
-      if (!chatId || !text || !text.trim()) {
-        return callback?.({ error: 'بيانات غير صالحة' });
-      }
-
-      const chats = readJSON(CHATS_FILE);
-      const chat = chats.find(c => c.id === chatId);
-      if (!chat || !chat.members.includes(userId)) {
-        return callback?.({ error: 'غير مسموح' });
-      }
-
-      const now = new Date();
-      const msg = {
-        id: uuidv4(),
-        chatId,
-        senderId: userId,
-        text: text.trim(),
-        time: now.toLocaleTimeString('ar-SA', { hour: '2-digit', minute: '2-digit' }),
-        date: now.toLocaleDateString('ar-SA'),
-        createdAt: now.toISOString()
+      p = p || {};
+      if (!['text', 'audio', 'image', 'video', 'file'].includes(p.kind)) throw new Error('kind');
+      if (!(await isMember(uid, p.convId))) throw new Error('member');
+      const row = {
+        conv_id: p.convId, sender_id: uid, kind: p.kind,
+        body: String(p.body || '').slice(0, 4000) || null,
+        media_url: null, duration: Math.max(0, parseInt(p.duration, 10) || 0) || null
       };
-
-      const messages = readJSON(MESSAGES_FILE);
-      if (!messages[chatId]) messages[chatId] = [];
-      messages[chatId].push(msg);
-      writeJSON(MESSAGES_FILE, messages);
-
-      // تحديث وقت المحادثة
-      chat.updatedAt = now.toISOString();
-      writeJSON(CHATS_FILE, chats);
-
-      // إرسال للجميع في الغرفة (بما فيهم المرسل)
-      io.to(chatId).emit('message:new', msg);
-
-      // إشعار الطرف الآخر إن لم يكن في الغرفة (للتحديث في القائمة)
-      const otherId = chat.members.find(m => m !== userId);
-      const otherSocketId = onlineUsers.get(otherId);
-      if (otherSocketId) {
-        io.to(otherSocketId).emit('chat:updated', {
-          chatId,
-          lastMessage: { text: msg.text, time: msg.time, senderId: msg.senderId }
-        });
+      if (p.kind === 'text') { if (!row.body) throw new Error('empty'); }
+      else {
+        if (!p.mediaUrl || !String(p.mediaUrl).startsWith(SUPABASE_URL)) throw new Error('url');
+        row.media_url = p.mediaUrl;
       }
+      const { data, error } = await sb.from('messages').insert(row).select().single();
+      if (error) throw error;
+      io.to('conv:' + p.convId).emit('message:new', data);
+      if (ack) ack({ ok: true });
+    } catch (e) { if (ack) ack({ ok: false }); }
+  });
 
-      callback?.({ ok: true, message: msg });
-    } catch (err) {
-      console.error(err);
-      callback?.({ error: 'حدث خطأ' });
+  socket.on('call:start', async ({ convId, video } = {}) => {
+    if (!(await isMember(uid, convId))) return;
+    const { data: c } = await sb.from('conversations').select('name,kind').eq('id', convId).maybeSingle();
+    socket.to('conv:' + convId).emit('call:incoming', {
+      convId, video: !!video, from: { id: uid, name: socket.user.name },
+      convName: c && c.kind === 'group' ? c.name : socket.user.name
+    });
+  });
+
+  socket.on('call:join', async ({ convId } = {}, ack) => {
+    if (!(await isMember(uid, convId))) return ack && ack({ peers: [] });
+    let room = callRooms.get(convId);
+    if (!room) { room = new Map(); callRooms.set(convId, room); }
+    const peers = [...room.keys()].filter(id => id !== uid);
+    room.set(uid, socket.id);
+    joined.add(convId);
+    if (ack) ack({ peers });
+  });
+
+  socket.on('call:signal', ({ convId, to, data } = {}) => {
+    const room = callRooms.get(convId);
+    if (!room || !room.has(uid)) return;
+    const sid = room.get(to);
+    if (sid) io.to(sid).emit('call:signal', { convId, from: uid, data });
+  });
+
+  function leave(convId) {
+    const room = callRooms.get(convId);
+    if (!room || !room.has(uid)) return;
+    room.delete(uid);
+    joined.delete(convId);
+    for (const sid of room.values()) io.to(sid).emit('call:peer-left', { convId, userId: uid });
+    if (!room.size) {
+      callRooms.delete(convId);
+      io.to('conv:' + convId).emit('call:ended', { convId });
     }
+  }
+  socket.on('call:leave', ({ convId } = {}) => leave(convId));
+  socket.on('call:decline', ({ convId } = {}) => {
+    const room = callRooms.get(convId);
+    if (room) for (const sid of room.values()) io.to(sid).emit('call:declined', { convId, userId: uid });
   });
+  socket.on('disconnect', () => { for (const id of [...joined]) leave(id); });
 
-  // الانضمام لمحادثة جديدة (بعد إنشائها)
-  socket.on('chat:join', (chatId) => {
-    const chats = readJSON(CHATS_FILE);
-    const chat = chats.find(c => c.id === chatId);
-    if (chat && chat.members.includes(userId)) {
-      socket.join(chatId);
-    }
-  });
-
-  // حالة الكتابة
-  socket.on('typing:start', ({ chatId }) => {
-    socket.to(chatId).emit('typing:start', { chatId, userId });
-  });
-
-  socket.on('typing:stop', ({ chatId }) => {
-    socket.to(chatId).emit('typing:stop', { chatId, userId });
-  });
-
-  socket.on('disconnect', () => {
-    onlineUsers.delete(userId);
-    socket.broadcast.emit('user:offline', { userId });
+  // الانضمام لغرف المحادثات (بعد تسجيل الأحداث)
+  socket.join('user:' + uid);
+  sb.from('members').select('conv_id').eq('user_id', uid).then(({ data }) => {
+    (data || []).forEach(m => socket.join('conv:' + m.conv_id));
   });
 });
 
-// ========== Start ==========
-server.listen(PORT, () => {
-  console.log('');
-  console.log('═══════════════════════════════════════════');
-  console.log('   شات — خادم المحادثات يعمل الآن');
-  console.log('═══════════════════════════════════════════');
-  console.log(`   الرابط:  http://localhost:${PORT}`);
-  console.log(`   الشبكة:  http://<عنوان-جهازك>:${PORT}`);
-  console.log('═══════════════════════════════════════════');
-  console.log('');
-});
+const PORT = process.env.PORT || 3000;
+server.listen(PORT, () => console.log('يعمل على المنفذ ' + PORT));
