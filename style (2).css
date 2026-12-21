@@ -1,0 +1,115 @@
+:root{--bg:#f2f5f3;--card:#fff;--text:#16241e;--mut:#6b7b73;--acc:#1f8a5b;--accd:#176b46;--mine:#d6f0e1;--line:#e1e8e4;--danger:#d64545}
+@media(prefers-color-scheme:dark){:root{--bg:#0f1512;--card:#18211d;--text:#e8f1ed;--mut:#8da198;--mine:#1d4a35;--line:#26332d}}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--text);font-family:system-ui,"Segoe UI",Tahoma,sans-serif;font-size:16px;overflow:hidden}
+[hidden]{display:none!important}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;padding:8px 12px;border-radius:12px}
+button.primary{background:var(--acc);color:#fff}
+button.danger{background:var(--danger);color:#fff}
+input,textarea{font:inherit;color:var(--text);background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px 14px;width:100%;outline:none}
+input:focus,textarea:focus{border-color:var(--acc)}
+.av{display:inline-flex;align-items:center;justify-content:center;width:42px;height:42px;border-radius:50%;background:var(--acc);color:#fff;font-weight:700;flex:none}
+.av.big{width:84px;height:84px;font-size:34px}
+.hint{color:var(--mut);text-align:center;padding:40px 20px;line-height:1.9}
+/* دخول */
+#auth{height:100dvh;display:flex;align-items:center;justify-content:center;padding:20px}
+.auth-card{width:100%;max-width:380px;background:var(--card);border-radius:22px;padding:26px;display:flex;flex-direction:column;gap:12px;box-shadow:0 8px 30px #0001}
+.auth-card .logo{font-size:44px;text-align:center}.auth-card h1{margin:0;text-align:center;color:var(--acc)}
+.tabs{display:flex;background:var(--bg);border-radius:14px;padding:4px}.tabs button{flex:1}.tabs .on{background:var(--acc);color:#fff}
+.err{color:var(--danger);margin:0;min-height:20px;text-align:center;font-size:14px}
+/* التطبيق */
+#app{height:100dvh;display:flex}
+#app header{display:flex;align-items:center;gap:8px;padding:10px 12px;padding-top:calc(10px + env(safe-area-inset-top,0px));background:var(--acc);color:#fff;min-height:60px}
+#app header .av{background:#ffffff33}
+.me{display:flex;align-items:center;gap:10px;flex:1}
+.hbtns{display:flex;gap:2px}.hbtns button{font-size:20px;color:#fff}
+#listView{display:flex;flex-direction:column;width:100%;background:var(--card)}
+#convs{flex:1;overflow-y:auto}
+.conv{display:flex;gap:12px;align-items:center;padding:12px 14px;border-bottom:1px solid var(--line);cursor:pointer}
+.conv.sel{background:var(--bg)}
+.conv .m{flex:1;min-width:0}.conv .n{display:flex;justify-content:space-between;gap:8px}
+.conv .n b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.conv .t{color:var(--mut);font-size:12px;flex:none}
+.conv .l{color:var(--mut);font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.badge{background:var(--acc);color:#fff;border-radius:12px;font-size:12px;padding:1px 8px;margin-inline-start:6px}
+#chatView{display:none;flex:1;flex-direction:column;min-width:0}
+.in-chat #listView{display:none}.in-chat #chatView{display:flex}
+#chatBox{display:flex;flex-direction:column;height:100%}
+#chatBox header .title{flex:1;display:flex;align-items:center;gap:10px;min-width:0;cursor:pointer}
+#chatBox header b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#btnBack{color:#fff;font-size:20px}
+#msgs{flex:1;overflow-y:auto;padding:12px;display:flex;flex-direction:column;gap:6px}
+.msg{max-width:82%;padding:7px 11px;border-radius:14px;background:var(--card);align-self:flex-start;word-break:break-word;box-shadow:0 1px 2px #0001}
+.msg.me{background:var(--mine);align-self:flex-end}
+.msg .who{font-size:12px;font-weight:700;color:var(--acc);margin-bottom:2px}
+.msg .tm{font-size:11px;color:var(--mut);margin-top:3px;text-align:end}
+.msg img,.msg video{max-width:100%;max-height:300px;border-radius:10px;display:block}
+.msg audio{width:230px;max-width:100%}
+.msg a{color:var(--acc)}
+#composer{display:flex;align-items:flex-end;gap:6px;padding:8px;padding-bottom:calc(8px + env(safe-area-inset-bottom,0px));background:var(--card);border-top:1px solid var(--line)}
+#composer textarea{resize:none;max-height:120px;border-radius:20px}
+#composer button{font-size:22px;padding:8px 10px;flex:none}
+#recBar{display:flex;align-items:center;gap:12px;padding:10px 14px;background:var(--card);border-top:1px solid var(--line)}
+#recBar .dot{width:12px;height:12px;border-radius:50%;background:var(--danger);animation:bl 1s infinite}
+@keyframes bl{50%{opacity:.2}}#recTime{flex:1;font-variant-numeric:tabular-nums}
+@media(min-width:820px){#listView{width:350px;flex:none;border-inline-end:1px solid var(--line)}.in-chat #listView{display:flex}#chatView{display:flex}#btnBack{display:none}#noChat{margin:auto}}
+/* المكالمة */
+#callView{position:fixed;inset:0;background:#0b0f0d;z-index:50;display:flex;flex-direction:column}
+#tiles{flex:1;display:grid;gap:6px;padding:6px;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));grid-auto-rows:1fr}
+.tile{position:relative;background:#1b2621;border-radius:14px;overflow:hidden;display:flex;align-items:center;justify-content:center;min-height:120px}
+.tile video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.tile.mine video{transform:scaleX(-1)}
+.tile .lb{position:absolute;bottom:6px;inset-inline-start:8px;color:#fff;background:#0008;border-radius:8px;padding:2px 8px;font-size:13px;z-index:2}
+.callbar{display:flex;justify-content:center;gap:14px;padding:14px;padding-bottom:calc(14px + env(safe-area-inset-bottom,0px))}
+.callbar button{background:#26332d;color:#fff;font-size:22px;border-radius:30px;padding:12px 20px}
+.callbar button.off{background:#555;opacity:.6}.callbar .danger{font-size:16px}
+#incoming{position:fixed;inset:0;background:#000b;z-index:60;display:flex;align-items:center;justify-content:center}
+.inc-card{background:var(--card);border-radius:24px;padding:28px;display:flex;flex-direction:column;align-items:center;gap:10px;min-width:260px}
+.inc-btns{display:flex;gap:12px;margin-top:10px}.inc-btns button{padding:12px 26px;font-size:17px}
+/* نوافذ */
+#modal{position:fixed;inset:0;background:#0008;z-index:70;display:flex;align-items:flex-end;justify-content:center}
+#modalBox{background:var(--card);width:100%;max-width:480px;border-radius:22px 22px 0 0;padding:18px;padding-bottom:calc(18px + env(safe-area-inset-bottom,0px));display:flex;flex-direction:column;gap:10px;max-height:85dvh;overflow-y:auto}
+#modalBox h3{margin:0}#modalBox .opt{background:var(--bg);text-align:start;padding:14px}
+#modalBox .res{background:var(--bg);display:flex;align-items:center;gap:10px;padding:10px}
+#modalBox .row{display:flex;gap:8px}#modalBox .mem{padding:6px 0;border-bottom:1px solid var(--line)}
+#toast{position:fixed;bottom:90px;inset-inline:20px;margin:auto;max-width:360px;background:#222;color:#fff;padding:10px 16px;border-radius:14px;text-align:center;z-index:99}
+
+#splash{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;background:var(--bg);z-index:80;color:var(--acc)}
+#splash .logo{font-size:56px}#splash small{color:var(--mut)}
+
+/* ===== الزخرفة الإسلامية ===== */
+:root{--gold:#c19a3d;--g1:#0f5c3f;--g2:#0a3f2c;--bg:#f6f1e3;--card:#fffdf6;--text:#1d2b24;--mut:#6f7a70;--acc:#0f6b47;--mine:#dcefdf;--line:#e6dcc0}
+@media(prefers-color-scheme:dark){:root{--gold:#d4af5a;--bg:#0b1411;--card:#14201b;--text:#efe9d6;--mut:#9aa89f;--acc:#1f8a5b;--mine:#1b4a36;--line:#27352e}}
+body{font-family:'Amiri','Segoe UI',system-ui,Tahoma,serif;font-size:18px;background-color:var(--bg);background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='80' height='80' viewBox='0 0 80 80'%3E%3Cg fill='none' stroke='%23c19a3d' stroke-width='1' stroke-opacity='.28'%3E%3Crect x='20' y='20' width='40' height='40'/%3E%3Crect x='20' y='20' width='40' height='40' transform='rotate%2845 40 40%29'/%3E%3Ccircle cx='40' cy='40' r='6'/%3E%3Cpath d='M0 0l20 20M80 0L60 20M0 80l20-20M80 80L60 60'/%3E%3C/g%3E%3C/svg%3E");background-size:80px 80px}
+input,textarea,button{font-family:inherit}
+h1,h3,.title b,.me b,.conv .n b,#modalBox h3{font-family:'Reem Kufi','Amiri',serif}
+#app header{background:linear-gradient(135deg,var(--g1),var(--g2));border-bottom:3px solid var(--gold);box-shadow:0 2px 8px #0003}
+#chatBox>header{position:relative;z-index:2}
+#listView{background:var(--card)}
+.conv{border-bottom:1px solid var(--line)}
+.conv .l{font-size:15px}
+.av{background:linear-gradient(135deg,var(--g1),var(--acc));box-shadow:0 0 0 2px var(--gold);font-family:'Reem Kufi',serif}
+.msg{border:1px solid var(--line);background:var(--card);font-size:18px;line-height:1.7;box-shadow:0 1px 3px #0002}
+.msg.me{background:var(--mine);border-color:var(--gold)}
+.msg .who{font-family:'Reem Kufi',serif;color:var(--gold)}
+#chatBox{position:relative}
+#msgs,#composer,#recBar{position:relative;z-index:1}
+#composer,#recBar{border-top:2px solid var(--gold)}
+#composer textarea{font-size:18px}
+button.primary{background:linear-gradient(135deg,var(--acc),var(--g2));box-shadow:0 0 0 1px var(--gold) inset}
+.deco{position:absolute;inset:0;overflow:hidden;pointer-events:none;z-index:0}
+.deco span{position:absolute;color:var(--gold);opacity:.12;line-height:1;white-space:nowrap;font-family:'Aref Ruqaa','Amiri',serif}
+.deco .d1{font-size:200px;top:4%;inset-inline-start:-24px;transform:rotate(-12deg)}
+.deco .d2{font-size:120px;top:40%;inset-inline-end:2%;transform:rotate(9deg)}
+.deco .d3{font-size:170px;bottom:12%;inset-inline-start:8%;transform:rotate(14deg)}
+.deco .d4{font-size:64px;bottom:5%;inset-inline-end:6%;transform:rotate(-6deg)}
+#auth{position:relative;overflow:hidden}
+.auth-card{position:relative;z-index:1;border:2px solid var(--gold);outline:6px solid var(--card);outline-offset:-10px;box-shadow:0 0 0 1px var(--gold),0 12px 40px #0004}
+.basmala{text-align:center;font-size:54px;color:var(--gold);font-family:'Amiri',serif;line-height:1.2}
+.auth-card h1{font-family:'Reem Kufi',serif;font-size:42px;letter-spacing:1px}
+.divider{text-align:center;color:var(--gold);letter-spacing:6px;margin-top:-6px}
+.tabs .on{background:linear-gradient(135deg,var(--acc),var(--g2));box-shadow:0 0 0 1px var(--gold) inset}
+#splash .logo{font-size:80px;color:var(--gold);font-family:'Amiri',serif}
+#splash b{font-family:'Reem Kufi',serif;font-size:28px;color:var(--acc)}
+#callView{background:radial-gradient(circle at 50% 30%,#12372a,#07100c)}
+#modalBox{border-top:3px solid var(--gold)}
