@@ -48,6 +48,13 @@ $('btnOut').onclick = () => { if (confirm('تسجيل الخروج؟')) logout()
 /* ---------- البدء ---------- */
 async function start() {
   $('splash').hidden = false; $('auth').hidden = true;
+  // عرض المحادثات المحفوظة فورًا ثم تحديثها من الخادم
+  let saved = null; try { saved = token && JSON.parse(localStorage.getItem('cache')); } catch (e) {}
+  if (saved && saved.me && !socket) {
+    me = saved.me; convs = saved.convs || [];
+    $('meName').textContent = me.name; $('meAv').textContent = initial(me.name);
+    $('splash').hidden = true; $('app').hidden = false; renderConvs();
+  }
   const slow = setTimeout(() => { $('splashMsg').textContent = 'الخادم يستيقظ… قد يستغرق دقيقة'; }, 4000);
   try { me = await api('/api/me'); }
   catch (e) {
@@ -83,8 +90,9 @@ function connectSocket() {
 /* ---------- قائمة المحادثات ---------- */
 async function loadConvs() {
   try { convs = await api('/api/conversations'); } catch (e) { return; }
+  try { localStorage.setItem('cache', JSON.stringify({ me, convs })); } catch (e) {}
   renderConvs();
-  if (cur) { const c = convs.find(x => x.id === cur.id); if (c) { cur = c; $('chName').textContent = c.name; $('chAv').textContent = initial(c.name); }
+  if (cur) { const c = convs.find(x => x.id === cur.id); if (c) { cur = c; $('chName').textContent = c.name; $('chAv').textContent = initial(c.name); delete $('chAv').dataset.c; }
     else { if (call && call.convId === cur.id) hangUp(); closeModal(); $('btnBack').click(); } }
 }
 function renderConvs() {
@@ -808,6 +816,46 @@ backToCall.onclick = () => { backToCall.hidden = true; $('callView').hidden = fa
 const mini = el('button', '', '💬'); mini.title = 'تصغير المكالمة'; mini.onclick = minimize; $('cEnd').before(mini);
 const closeBeforeMini = closeCall;
 closeCall = () => { backToCall.hidden = true; closeBeforeMini(); };
+
+const sendReady = send, callReady = startCall, logoutReady = logout;
+send = p => socket ? sendReady(p) : (toast('جارٍ الاتصال… أعد المحاولة بعد لحظات'), Promise.resolve(null));
+startCall = video => socket ? callReady(video) : toast('جارٍ الاتصال…');
+logout = () => { localStorage.removeItem('cache'); logoutReady(); };
+
+// عرض الصور الشخصية بحجم كبير
+let mediaBase = '';
+async function myPhoto() {
+  if (!mediaBase) mediaBase = (await api('/api/health')).supabaseUrl + '/storage/v1/object/public/media/';
+  return mediaBase + 'avatars/' + me.id;
+}
+async function paintMine() {
+  if (!me) return;
+  try {
+    const i = el('img'); i.onload = () => { $('meAv').textContent = ''; $('meAv').append(i); }; i.src = await myPhoto() + '?v=' + Date.now();
+  } catch (e) {}
+}
+function viewPhoto(url, title, mine) {
+  openModal(b => {
+    b.append(el('h3', '', title));
+    const i = el('img', 'view'); i.onerror = () => i.replaceWith(el('div', 'mem', 'لا توجد صورة بعد'));
+    i.src = url + '?v=' + Date.now(); b.append(i);
+    if (mine) option('🖼️ تغيير الصورة', () => attempt(async () => {
+      let [f] = await pickFile('image/*'); if (!f) return;
+      f = await shrink(f);
+      await api('/api/me/photo', { method: 'POST', headers: { 'Content-Type': f.type }, body: f });
+      toast('تغيّرت صورتك'); paintMine(); viewPhoto(url, title, true);
+    }));
+    option('إغلاق', closeModal);
+  });
+}
+$('meAv').addEventListener('click', e => { e.stopPropagation(); attempt(async () => viewPhoto(await myPhoto(), 'صورتي', true)); });
+$('chAv').addEventListener('click', e => { if (!cur || !cur.photo) return; e.stopPropagation(); viewPhoto(cur.photo, cur.name); });
+setTimeout(paintMine, 2000);
+const nameSaved = document.querySelector('#listView .me').onclick;
+document.querySelector('#listView .me').onclick = () => {
+  nameSaved();
+  option('👁️ عرض صورتي', () => attempt(async () => viewPhoto(await myPhoto(), 'صورتي', true)));
+};
 
 /* ---------- تشغيل ---------- */
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
