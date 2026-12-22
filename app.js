@@ -64,7 +64,11 @@ async function start() {
 function connectSocket() {
   if (socket) socket.disconnect();
   socket = io({ auth: { token } });
-  socket.on('connect', () => { loadConvs(); if (cur) loadMessages(); });
+  socket.on('connect', () => {
+    loadConvs(); if (cur) loadMessages();
+    if (call) socket.emit('call:join', { convId: call.convId }, () => {});
+    else socket.emit('call:pending', d => d && onIncoming(d));
+  });
   socket.on('connect_error', e => { if (e.message === 'auth') logout(); });
   socket.on('conv:new', () => loadConvs());
   socket.on('conv:changed', () => loadConvs());
@@ -320,7 +324,7 @@ async function joinCall(convId, video) {
   const ask = v => navigator.mediaDevices.getUserMedia({ audio: true, video: v ? { facingMode: 'user' } : false });
   try {
     try { local = await ask(video); }
-    catch (e) { if (!video) throw e; local = await ask(false); video = false; toast('تعذّر تشغيل الكاميرا، المكالمة صوتية', 6000); }
+    catch (e) { if (!video) throw e; local = await ask(false); video = false; toast('تعذّر تشغيل الكاميرا (' + e.name + ')، المكالمة صوتية', 9000); }
   } catch (e) {
     const why = { NotAllowedError: 'الإذن مرفوض، اسمح بالمايك من إعدادات الموقع', NotReadableError: 'المايك مشغول بتطبيق آخر، أعد تشغيل الهاتف', NotFoundError: 'لم يُعثر على مايك' }[e.name] || 'تعذّر تشغيل المايك';
     toast(why + ' (' + e.name + ')', 10000); return false;
@@ -739,6 +743,7 @@ document.addEventListener('click', trap, true);
 document.addEventListener('touchend', trap, true);
 addEventListener('popstate', () => {
   if (!$('modal').hidden) closeModal();
+  else if (call && !$('callView').hidden) minimize();
   else if (cur) $('btnBack').click();
   history.pushState({ a: 1 }, '');
 });
@@ -795,6 +800,14 @@ logBtn.onclick = () => attempt(async () => {
     list.forEach(x => b.append(el('div', 'mem', (x.video ? '🎥 ' : '📞 ') + (x.from === me.id ? 'صادرة · ' : 'واردة · ') + x.chat + ' · ' + x.name + ' · ' + new Date(x.at).toLocaleString('ar'))));
   });
 });
+
+// تصغير المكالمة للتصفح أثناءها
+const backToCall = el('button', '', '📞 أنت في مكالمة، اضغط للعودة'); backToCall.id = 'backToCall'; backToCall.hidden = true; document.body.append(backToCall);
+function minimize() { $('callView').hidden = true; backToCall.hidden = false; }
+backToCall.onclick = () => { backToCall.hidden = true; $('callView').hidden = false; };
+const mini = el('button', '', '💬'); mini.title = 'تصغير المكالمة'; mini.onclick = minimize; $('cEnd').before(mini);
+const closeBeforeMini = closeCall;
+closeCall = () => { backToCall.hidden = true; closeBeforeMini(); };
 
 /* ---------- تشغيل ---------- */
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});

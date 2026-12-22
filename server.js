@@ -568,6 +568,12 @@ io.on('connection', socket => {
     if (!(await isMember(uid, convId)) || await blocked(convId, uid)) return;
     kvSet(`calls:${convId}:${Date.now()}`, { from: uid, name: socket.user.name, video: !!video }).then(() => {}, () => {});
     notify(convId, uid, socket.user.name, 'مكالمة واردة').catch(console.error);
+    let rings = 0;
+    const again = setInterval(() => {
+      const room = callRooms.get(convId);
+      if (++rings > 5 || !room || room.size !== 1 || !room.has(uid)) return clearInterval(again);
+      notify(convId, uid, socket.user.name, 'مكالمة واردة').catch(console.error);
+    }, 6000);
     const { data: c } = await sb.from('conversations').select('name,kind').eq('id', convId).maybeSingle();
     socket.to('conv:' + convId).emit('call:incoming', {
       convId, video: !!video, from: { id: uid, name: socket.user.name },
@@ -617,7 +623,21 @@ io.on('connection', socket => {
     const room = callRooms.get(convId);
     if (room) for (const sid of room.values()) io.to(sid).emit('call:declined', { convId, userId: uid });
   });
-  socket.on('disconnect', () => { for (const id of [...joined]) leave(id); });
+  // مهلة قبل إنهاء المكالمة، فقد يقطع الهاتف الاتصال لحظيًا في الخلفية
+  socket.on('disconnect', () => setTimeout(() => {
+    for (const id of [...joined]) if (callRooms.get(id)?.get(uid) === socket.id) leave(id);
+  }, 45000));
+  socket.on('call:pending', async ack => {
+    if (typeof ack !== 'function') return;
+    for (const [convId, room] of callRooms) {
+      if (room.has(uid) || !(await isMember(uid, convId))) continue;
+      const { data: c } = await sb.from('conversations').select('name,kind').eq('id', convId).maybeSingle();
+      const { data: u } = await sb.from('users').select('name').eq('id', [...room.keys()][0]).maybeSingle();
+      const { data: last } = await sb.from('kv').select('v').like('k', `calls:${convId}:%`).order('k', { ascending: false }).limit(1);
+      return ack({ convId, video: !!last?.[0]?.v.video, convName: c && c.kind === 'group' ? c.name : u?.name || 'مكالمة' });
+    }
+    ack(null);
+  });
 
   // الانضمام لغرف المحادثات (بعد تسجيل الأحداث)
   socket.join('user:' + uid);

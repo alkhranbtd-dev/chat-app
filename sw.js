@@ -11,7 +11,7 @@ self.addEventListener('fetch', e => {
 self.addEventListener('push', e => {
   const d = e.data.json();
   e.waitUntil(clients.matchAll({ type: 'window' }).then(w => w.some(c => c.focused) ? null :
-    self.registration.showNotification(d.title, { body: d.body, icon: '/icon-192.png', tag: d.convId, renotify: true, dir: 'rtl' })));
+    self.registration.showNotification(d.title, { body: d.body, icon: '/icon-192.png', tag: d.convId, renotify: true, dir: 'rtl', requireInteraction: d.body === 'مكالمة واردة', vibrate: d.body === 'مكالمة واردة' ? [500, 300, 500, 300, 500] : [200] })));
 });
 self.addEventListener('notificationclick', e => {
   e.notification.close();
