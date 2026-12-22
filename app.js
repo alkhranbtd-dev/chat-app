@@ -148,6 +148,13 @@ function addMsg(m) {
   b.append(el('div', 'tm', hm(m.created_at)));
   if (m.body && m.body.includes('@' + me.name)) b.style.outline = '2px solid #d4af5a';
   b.onclick = e => { if (!e.target.closest('a,audio,video,img')) msgMenu(m); };
+  if (m.body === 'sticker' && m.kind === 'image') {
+    b.classList.add('sticker');
+    b.querySelector('img').onclick = () => openModal(() => {
+      option('⭐ حفظ في ملصقاتي', () => { keep(m.media_url); closeModal(); toast('حُفظ'); });
+      option('خيارات الرسالة', () => msgMenu({ ...m }));
+    });
+  }
   b.dataset.id = m.id; b.dataset.at = m.created_at;
   $('msgs').append(b);
 }
@@ -320,7 +327,10 @@ async function makePeer(uid, init) {
   call.local.getTracks().forEach(t => pc.addTrack(t, call.local));
   pc.onicecandidate = e => e.candidate && socket.emit('call:signal', { convId: call.convId, to: uid, data: { ice: e.candidate } });
   pc.ontrack = e => addTile(uid, nameOf(uid), e.streams[0], false);
-  pc.onconnectionstatechange = () => { if (pc.connectionState === 'failed') toast('تعذّر الاتصال بـ ' + nameOf(uid) + ' (قد تحتاج شبكة أخرى)'); };
+  pc.onconnectionstatechange = () => {
+    clearTimeout(p.drop);
+    if (['disconnected', 'failed'].includes(pc.connectionState)) p.drop = setTimeout(() => { if (call && call.peers.get(uid) === p && pc.connectionState !== 'connected') removePeer(uid); }, 10000);
+    if (pc.connectionState === 'failed') toast('تعذّر الاتصال بـ ' + nameOf(uid) + ' (قد تحتاج شبكة أخرى)'); };
   if (init) { const o = await pc.createOffer(); await pc.setLocalDescription(o); socket.emit('call:signal', { convId: call.convId, to: uid, data: { sdp: pc.localDescription } }); }
   return p;
 }
@@ -354,7 +364,11 @@ function removePeer(uid) {
 }
 function hangUp() {
   if (!call) return;
-  socket.emit('call:leave', { convId: call.convId });
+  socket.emit('call:leave', { convId: call.convId }); socket.emit('call:end', { convId: call.convId });
+  closeCall();
+}
+function closeCall() {
+  if (!call) return;
   call.peers.forEach(p => p.pc.close()); call.local.getTracks().forEach(t => t.stop());
   call = null; $('callView').hidden = true; $('tiles').textContent = '';
 }
@@ -386,6 +400,10 @@ function msgMenu(m) {
   });
 }
 function bindExtra(s) {
+  s.on('call:over', ({ convId }) => {
+    if (incData && incData.convId === convId) hideIncoming();
+    if (call && call.convId === convId) { toast('انتهت المكالمة'); closeCall(); }
+  });
   s.on('state', ({ convId }) => { if (cur && cur.id === convId) loadState(); });
   s.on('message:changed', m => { if (cur && cur.id === m.conv_id) loadMessages(); loadConvs(); });
   s.on('typing', ({ convId, name }) => {
@@ -531,6 +549,125 @@ logout = () => {
   if ('serviceWorker' in navigator) navigator.serviceWorker.ready.then(r => r.pushManager && r.pushManager.getSubscription()).then(s => s && s.unsubscribe()).catch(() => {});
   baseLogout();
 };
+
+/* ---------- الحالات والملصقات و GIF ---------- */
+function pickFile(accept, multiple) {
+  return new Promise(res => { const i = el('input'); i.type = 'file'; i.accept = accept; i.multiple = !!multiple; i.onchange = () => res([...i.files]); i.click(); });
+}
+const media = (url, video) => { const m = el(video ? 'video' : 'img', 'view'); m.src = url; if (video) { m.controls = true; m.playsInline = true; } return m; };
+
+async function addStatus(withFile) {
+  let url = '', video = false;
+  if (withFile) {
+    let [f] = await pickFile('image/*,video/*'); if (!f) return;
+    video = f.type.startsWith('video/'); f = await shrink(f);
+    toast('جارٍ الرفع…', 60000); url = await upload(f); $('toast').hidden = true; if (!url) return;
+  }
+  const text = prompt(withFile ? 'تعليق (اختياري)' : 'اكتب حالتك');
+  if (!url && !text) return;
+  await post('/api/statuses', { text, url, video }); closeModal(); toast('نُشرت الحالة لمدة 24 ساعة');
+}
+function showStatus(s) {
+  openModal(b => {
+    b.append(el('h3', '', s.name + ' · ' + hm(s.at)));
+    if (s.url) b.append(media(s.url, s.video));
+    if (s.text) b.append(el('div', 'status-text', s.text));
+    if (s.uid === me.id) option('🗑️ حذف الحالة', () => attempt(async () => { await api('/api/statuses/' + s.at, { method: 'DELETE' }); closeModal(); }));
+    option('رجوع', statusList);
+  });
+}
+function statusList() {
+  attempt(async () => {
+    const list = await api('/api/statuses');
+    openModal(b => {
+      b.append(el('h3', '', 'الحالات'));
+      option('✍️ حالة نصية', () => attempt(() => addStatus(false)));
+      option('📷 حالة صورة أو فيديو', () => attempt(() => addStatus(true)));
+      list.forEach(s => option((s.uid === me.id ? 'حالتي' : s.name) + ' · ' + hm(s.at), () => showStatus(s)));
+    });
+  });
+}
+const statusBtn = el('button', '', '⭕'); statusBtn.title = 'الحالات'; statusBtn.onclick = statusList; $('btnNew').before(statusBtn);
+
+const stickers = () => { try { return JSON.parse(localStorage.getItem('stickers')) || []; } catch (e) { return []; } };
+const keep = url => localStorage.setItem('stickers', JSON.stringify([url, ...stickers().filter(x => x !== url)].slice(0, 60)));
+const sendSticker = url => send({ kind: 'image', body: 'sticker', mediaUrl: url });
+
+function caption(ctx, text, w, h) {
+  if (!text) return;
+  const size = Math.round(w / 9);
+  ctx.font = 'bold ' + size + 'px sans-serif'; ctx.textAlign = 'center'; ctx.direction = 'rtl';
+  ctx.lineWidth = size / 5; ctx.lineJoin = 'round'; ctx.strokeStyle = '#000'; ctx.fillStyle = '#fff';
+  ctx.strokeText(text, w / 2, h - size / 2, w - 20); ctx.fillText(text, w / 2, h - size / 2, w - 20);
+}
+function cover(ctx, img, iw, ih, w, h) { const k = Math.max(w / iw, h / ih); ctx.drawImage(img, (w - iw * k) / 2, (h - ih * k) / 2, iw * k, ih * k); }
+
+async function makeSticker() {
+  const [f] = await pickFile('image/*'); if (!f) return;
+  const img = await createImageBitmap(f), cv = el('canvas'); cv.width = cv.height = 512;
+  const x = cv.getContext('2d'), round = confirm('ملصق دائري؟ (إلغاء = مربع)');
+  x.save(); x.beginPath(); round ? x.arc(256, 256, 256, 0, 7) : x.rect(0, 0, 512, 512); x.clip(); cover(x, img, img.width, img.height, 512, 512); x.restore();
+  caption(x, prompt('اكتب نصًا على الملصق (اختياري)'), 512, 512);
+  const url = await upload(await new Promise(r => cv.toBlob(r, 'image/webp', .85))); if (!url) return;
+  keep(url); closeModal(); await sendSticker(url);
+}
+async function makeGif(fromVideo) {
+  const files = await pickFile(fromVideo ? 'video/*' : 'image/*', !fromVideo); if (!files.length) return;
+  if (!fromVideo && files.length < 2) return toast('اختر صورتين على الأقل');
+  const text = prompt('نص على الصورة المتحركة (اختياري)');
+  toast('جارٍ صنع GIF…', 60000);
+  const { GIFEncoder, quantize, applyPalette } = await import('https://cdn.jsdelivr.net/npm/gifenc@1.0.3/+esm');
+  const gif = GIFEncoder(), cv = el('canvas'); cv.width = cv.height = 320;
+  const x = cv.getContext('2d', { willReadFrequently: true });
+  const frame = (src, w, h, delay) => {
+    cover(x, src, w, h, 320, 320); caption(x, text, 320, 320);
+    const data = x.getImageData(0, 0, 320, 320).data, palette = quantize(data, 256);
+    gif.writeFrame(applyPalette(data, palette), 320, 320, { palette, delay });
+  };
+  if (fromVideo) {
+    const v = el('video'); v.muted = true; v.playsInline = true; v.preload = 'auto'; v.src = URL.createObjectURL(files[0]);
+    await new Promise((res, rej) => { v.onloadeddata = res; v.onerror = () => rej(new Error('تعذّرت قراءة الفيديو')); });
+    for (let t = .05; t < Math.min(v.duration, 3); t += .125) {
+      await new Promise(res => { v.onseeked = res; v.currentTime = t; });
+      frame(v, v.videoWidth, v.videoHeight, 125);
+    }
+    URL.revokeObjectURL(v.src);
+  } else for (const f of files.slice(0, 20)) { const i = await createImageBitmap(f); frame(i, i.width, i.height, 500); }
+  gif.finish();
+  const url = await upload(new Blob([gif.bytes()], { type: 'image/gif' })); $('toast').hidden = true;
+  if (url) { closeModal(); await send({ kind: 'image', mediaUrl: url }); }
+}
+const funBtn = el('button', '', '😀'); funBtn.title = 'ملصقات و GIF'; $('btnAttach').before(funBtn);
+funBtn.onclick = () => openModal(b => {
+  b.append(el('h3', '', 'ملصقات و GIF'));
+  option('✂️ اصنع ملصقًا من صورة', () => attempt(makeSticker));
+  option('🎞️ GIF من عدة صور', () => attempt(() => makeGif(false)));
+  option('🎬 GIF من فيديو (أول 3 ثوانٍ)', () => attempt(() => makeGif(true)));
+  const grid = el('div', 'stickers');
+  stickers().forEach(url => { const i = el('img'); i.src = url; i.onclick = () => { closeModal(); sendSticker(url); }; grid.append(i); });
+  b.append(grid);
+});
+
+const infoBeforeDelete = $('chatTitle').onclick;
+$('chatTitle').onclick = () => {
+  if (!cur) return;
+  infoBeforeDelete();
+  const c = cur, dm = c.kind === 'dm';
+  if (!dm && c.admin !== me.id) return;
+  option(dm ? '🗑️ حذف المحادثة من عندي' : '🗑️ حذف المجموعة للجميع', () => confirm(dm ? 'تُحذف من عندك فقط. متابعة؟' : 'تُحذف المجموعة ورسائلها عند الجميع ولا يمكن استرجاعها. متأكد؟') && attempt(async () => {
+    await api('/api/conversations/' + c.id, { method: 'DELETE' }); closeModal(); await loadConvs();
+  }));
+};
+
+if (navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia && !/Android|iPhone|iPad/i.test(navigator.userAgent)) {
+  const share = el('button', '', '🖥️'); $('cEnd').before(share);
+  share.onclick = () => attempt(async () => {
+    if (!call || !call.video) return toast('مشاركة الشاشة تعمل في مكالمة الفيديو');
+    const screen = (await navigator.mediaDevices.getDisplayMedia({ video: true })).getVideoTracks()[0];
+    const swap = t => call && call.peers.forEach(p => { const s = p.pc.getSenders().find(x => x.track && x.track.kind === 'video'); if (s) s.replaceTrack(t); });
+    swap(screen); screen.onended = () => call && swap(call.local.getVideoTracks()[0]);
+  });
+}
 
 /* ---------- تشغيل ---------- */
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});

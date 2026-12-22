@@ -166,6 +166,12 @@ async function convList(uid) {
     if (c.kind === 'dm') { const o = members.find(u => u.id !== uid); name = o ? o.name : 'محادثة'; }
     return { id: c.id, kind: c.kind, name, members, last, admin: c.created_by, photo: c.kind === 'group' ? sb.storage.from('media').getPublicUrl('groups/' + c.id).data.publicUrl : null, created_at: c.created_at };
   });
+  const cleared = new Map((await kvList(`cleared:${uid}:`)).map(r => [r.k.split(':')[2], r.v]));
+  for (let i = out.length - 1; i >= 0; i--) {
+    const x = cleared.get(String(out[i].id));
+    if (!x || (out[i].last && new Date(out[i].last.created_at) > new Date(x.at))) continue;
+    if (x.hidden) out.splice(i, 1); else out[i].last = null;
+  }
   out.sort((a, b) => new Date((b.last || b).created_at) - new Date((a.last || a).created_at));
   return out;
 }
@@ -191,6 +197,8 @@ app.post('/api/conversations/dm', auth, async (req, res) => {
       joinAndNotify(c.id, [req.user.id, other]);
     }
   }
+  const k = `cleared:${req.user.id}:${c.id}`, gone = await kvGet(k);
+  if (gone) await kvSet(k, { at: gone.at, hidden: false });
   res.json({ id: c.id });
 });
 
@@ -330,6 +338,8 @@ app.get('/api/conversations/:id/messages', auth, async (req, res) => {
     .eq('conv_id', req.params.id).order('created_at', { ascending: false }).limit(60);
   if (req.query.before) q = q.lt('created_at', req.query.before);
   if (req.query.q) q = q.ilike('body', '%' + String(req.query.q).replace(/[\\%_]/g, '\\$&') + '%');
+  const gone = await kvGet(`cleared:${req.user.id}:${req.params.id}`);
+  if (gone) q = q.gt('created_at', gone.at);
   const { data } = await q;
   res.json((data || []).reverse());
 });
@@ -394,6 +404,51 @@ app.delete('/api/me', auth, limit('del', 5), async (req, res) => {
   saved(res, await sb.from('users').update({ name: 'حساب محذوف', email: `${id}@deleted.invalid`, pass_hash: 'x' }).eq('id', id));
 });
 
+/* ---------- الحالات (24 ساعة) ---------- */
+app.get('/api/statuses', auth, async (req, res) => {
+  const me = req.user.id;
+  const { data: mine } = await sb.from('members').select('conv_id').eq('user_id', me);
+  const { data: all } = await sb.from('members').select('users(id,name)').in('conv_id', (mine || []).map(m => m.conv_id));
+  const names = new Map((all || []).filter(m => m.users).map(m => [m.users.id, m.users.name]));
+  names.set(me, req.user.name);
+  const out = [];
+  for (const r of await kvList('status:')) {
+    const [, uid, at] = r.k.split(':');
+    if (Date.now() - at > 864e5) { await kvDel(r.k); continue; }
+    if (!names.has(uid) || await kvGet(`block:${uid}:${me}`) || await kvGet(`block:${me}:${uid}`)) continue;
+    out.push({ ...r.v, uid, at: +at, name: names.get(uid) });
+  }
+  res.json(out.sort((a, b) => b.at - a.at));
+});
+app.post('/api/statuses', auth, limit('status', 30), async (req, res) => {
+  const text = String(req.body.text || '').trim().slice(0, 300), url = String(req.body.url || '');
+  if (url && !url.startsWith(`${SUPABASE_URL}/storage/v1/object/public/media/${req.user.id}/`)) return res.status(400).json({ error: 'رابط غير صحيح' });
+  if (!text && !url) return res.status(400).json({ error: 'الحالة فارغة' });
+  saved(res, await kvSet(`status:${req.user.id}:${Date.now()}`, { text, url, video: !!req.body.video }));
+});
+app.delete('/api/statuses/:at', auth, async (req, res) => saved(res, await kvDel(`status:${req.user.id}:${req.params.at}`)));
+
+// حذف المحادثة من عندي، أو حذف المجموعة للجميع (المشرف)
+app.delete('/api/conversations/:id', auth, member, async (req, res) => {
+  const id = req.params.id;
+  const { data: c } = await sb.from('conversations').select('kind,created_by').eq('id', id).maybeSingle();
+  if (!c) return res.status(404).json({ error: 'غير موجودة' });
+  if (c.kind === 'dm') {
+    const r = await kvSet(`cleared:${req.user.id}:${id}`, { at: new Date().toISOString(), hidden: true });
+    io.to('user:' + req.user.id).emit('conv:changed', { id });
+    return saved(res, r);
+  }
+  if (c.created_by !== req.user.id) return res.status(403).json({ error: 'للمشرف فقط' });
+  for (const [table, col] of [['messages', 'conv_id'], ['members', 'conv_id'], ['conversations', 'id']]) {
+    const { error } = await sb.from(table).delete().eq(col, id);
+    if (error) return res.status(500).json({ error: 'تعذّر حذف المجموعة' });
+  }
+  callRooms.delete(id);
+  io.to('conv:' + id).emit('conv:changed', { id });
+  io.in('conv:' + id).socketsLeave('conv:' + id);
+  res.json({ ok: true });
+});
+
 /* ---------- رفع الملفات ---------- */
 app.post('/api/upload', limit('up', 60), auth, express.raw({ type: () => true, limit: '30mb' }), async (req, res) => {
   if (!Buffer.isBuffer(req.body) || !req.body.length) return res.status(400).json({ error: 'ملف فارغ' });
@@ -453,7 +508,7 @@ io.on('connection', socket => {
       if (error) throw error;
       io.to('conv:' + p.convId).emit('message:new', data);
       if (ack) ack({ ok: true });
-      notify(p.convId, uid, socket.user.name, row.body || 'رسالة وسائط').catch(console.error);
+      notify(p.convId, uid, socket.user.name, row.body === 'sticker' ? 'ملصق' : row.body || 'رسالة وسائط').catch(console.error);
     } catch (e) { if (ack) ack({ ok: false }); }
   });
 
@@ -495,6 +550,15 @@ io.on('connection', socket => {
       io.to('conv:' + convId).emit('call:ended', { convId });
     }
   }
+  // إنهاء المكالمة الثنائية عند الطرفين
+  socket.on('call:end', async ({ convId }) => {
+    const room = callRooms.get(convId);
+    if (!(await isMember(uid, convId))) return;
+    const { data: c } = await sb.from('conversations').select('kind').eq('id', convId).maybeSingle();
+    if (!c || c.kind !== 'dm') return;
+    if (room) callRooms.delete(convId);
+    socket.to('conv:' + convId).emit('call:over', { convId });
+  });
   socket.on('call:leave', ({ convId } = {}) => leave(convId));
   socket.on('call:decline', ({ convId } = {}) => {
     const room = callRooms.get(convId);
