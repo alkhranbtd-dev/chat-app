@@ -113,3 +113,8 @@ button.primary{background:linear-gradient(135deg,var(--acc),var(--g2));box-shado
 #splash b{font-family:'Reem Kufi',serif;font-size:28px;color:var(--acc)}
 #callView{background:radial-gradient(circle at 50% 30%,#12372a,#07100c)}
 #modalBox{border-top:3px solid var(--gold)}
+
+.msg{white-space:pre-wrap}
+.av{position:relative;overflow:hidden}
+.av img.ph{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.rx{font-size:.85em}

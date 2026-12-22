@@ -19,6 +19,33 @@ const sb = createClient(SUPABASE_URL, SUPABASE_SERVICE_KEY, {
   auth: { persistSession: false, autoRefreshToken: false }
 });
 
+const webpush = require('web-push');
+const kvGet = async k => { const { data } = await sb.from('kv').select('v').eq('k', k).maybeSingle(); return data ? data.v : null; };
+const kvSet = (k, v) => sb.from('kv').upsert({ k, v });
+const kvDel = k => sb.from('kv').delete().eq('k', k);
+const kvList = async p => (await sb.from('kv').select('k,v').like('k', p + '%')).data || [];
+const vapid = (async () => {
+  let v = await kvGet('vapid');
+  if (!v) { v = webpush.generateVAPIDKeys(); const { error } = await kvSet('vapid', v); if (error) return null; }
+  webpush.setVapidDetails('mailto:admin@example.com', v.publicKey, v.privateKey);
+  return v;
+})().catch(() => null);
+async function notify(convId, from, title, body) {
+  if (!(await vapid)) return;
+  const { data } = await sb.from('members').select('user_id').eq('conv_id', convId).neq('user_id', from);
+  for (const { user_id: u } of data || []) {
+    if (await kvGet(`mute:${u}:${convId}`) || await kvGet(`block:${u}:${from}`)) continue;
+    for (const row of await kvList(`push:${u}:`)) webpush.sendNotification(row.v, JSON.stringify({ title, body, convId }))
+      .catch(e => { if (e.statusCode === 404 || e.statusCode === 410) kvDel(row.k).then(() => {}); });
+  }
+}
+async function blocked(convId, uid) {
+  const { data: c } = await sb.from('conversations').select('kind').eq('id', convId).maybeSingle();
+  if (!c || c.kind !== 'dm') return false;
+  const { data } = await sb.from('members').select('user_id').eq('conv_id', convId).neq('user_id', uid).maybeSingle();
+  return !!data && !!(await kvGet(`block:${data.user_id}:${uid}`) || await kvGet(`block:${uid}:${data.user_id}`));
+}
+
 const app = express();
 const server = http.createServer(app);
 const io = new Server(server, { maxHttpBufferSize: 1e6 });
@@ -33,6 +60,18 @@ for (const [route, file] of Object.entries(FILES)) {
   app.get(route, (req, res) => res.sendFile(path.join(__dirname, file)));
 }
 
+app.set('trust proxy', 1);
+const hits = new Map();
+const limit = (name, max) => (req, res, next) => {
+  const k = name + req.ip, now = Date.now();
+  let h = hits.get(k);
+  if (!h || now > h.until) hits.set(k, h = { n: 0, until: now + 15 * 60e3 });
+  if (++h.n > max) return res.status(429).json({ error: 'محاولات كثيرة، انتظر ربع ساعة' });
+  next();
+};
+setInterval(() => { for (const [k, h] of hits) if (Date.now() > h.until) hits.delete(k); }, 60e3);
+process.on('unhandledRejection', e => console.error(e));
+
 const sign = u => jwt.sign({ id: u.id }, JWT_SECRET, { expiresIn: '180d' });
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -41,7 +80,7 @@ async function auth(req, res, next) {
     const t = (req.headers.authorization || '').replace('Bearer ', '');
     const p = jwt.verify(t, JWT_SECRET);
     const { data } = await sb.from('users').select('id,name,email').eq('id', p.id).maybeSingle();
-    if (!data) return res.status(401).json({ error: 'انتهت الجلسة' });
+    if (!data || p.iat < (await kvGet('logout:' + p.id) || 0)) return res.status(401).json({ error: 'انتهت الجلسة' });
     req.user = data;
     next();
   } catch (e) {
@@ -64,7 +103,7 @@ function joinAndNotify(convId, userIds) {
 }
 
 /* ---------- الحسابات ---------- */
-app.post('/api/register', async (req, res) => {
+app.post('/api/register', limit('reg', 10), async (req, res) => {
   const name = String(req.body.name || '').trim().slice(0, 50);
   const email = String(req.body.email || '').trim().toLowerCase();
   const pw = String(req.body.password || '');
@@ -78,7 +117,7 @@ app.post('/api/register', async (req, res) => {
   res.json({ token: sign(data), user: data });
 });
 
-app.post('/api/login', async (req, res) => {
+app.post('/api/login', limit('login', 15), async (req, res) => {
   const email = String(req.body.email || '').trim().toLowerCase();
   const pw = String(req.body.password || '');
   const { data, error: dbErr } = await sb.from('users').select('id,name,email,pass_hash').eq('email', email).maybeSingle();
@@ -114,7 +153,7 @@ async function convList(uid) {
   const ids = (mem || []).map(m => m.conv_id);
   if (!ids.length) return [];
   const [{ data: convs }, { data: allm }] = await Promise.all([
-    sb.from('conversations').select('id,kind,name,created_at').in('id', ids),
+    sb.from('conversations').select('id,kind,name,created_at,created_by').in('id', ids),
     sb.from('members').select('conv_id,users(id,name)').in('conv_id', ids)
   ]);
   const lasts = await Promise.all(ids.map(id =>
@@ -125,7 +164,7 @@ async function convList(uid) {
     const last = (lasts[ids.indexOf(c.id)].data || [])[0] || null;
     let name = c.name;
     if (c.kind === 'dm') { const o = members.find(u => u.id !== uid); name = o ? o.name : 'محادثة'; }
-    return { id: c.id, kind: c.kind, name, members, last, created_at: c.created_at };
+    return { id: c.id, kind: c.kind, name, members, last, admin: c.created_by, photo: c.kind === 'group' ? sb.storage.from('media').getPublicUrl('groups/' + c.id).data.publicUrl : null, created_at: c.created_at };
   });
   out.sort((a, b) => new Date((b.last || b).created_at) - new Date((a.last || a).created_at));
   return out;
@@ -172,8 +211,9 @@ app.post('/api/conversations/group', auth, async (req, res) => {
 app.post('/api/conversations/:id/members', auth, async (req, res) => {
   const convId = req.params.id;
   if (!(await isMember(req.user.id, convId))) return res.status(403).json({ error: 'غير مسموح' });
-  const { data: c } = await sb.from('conversations').select('kind').eq('id', convId).maybeSingle();
+  const { data: c } = await sb.from('conversations').select('kind,created_by').eq('id', convId).maybeSingle();
   if (!c || c.kind !== 'group') return res.status(400).json({ error: 'ليست مجموعة' });
+  if (c.created_by !== req.user.id) return res.status(403).json({ error: 'الإضافة للمشرف فقط' });
   const email = String(req.body.email || '').trim().toLowerCase();
   const { data: u } = await sb.from('users').select('id,name').eq('email', email).maybeSingle();
   if (!u) return res.status(404).json({ error: 'لا يوجد حساب بهذا البريد' });
@@ -183,17 +223,179 @@ app.post('/api/conversations/:id/members', auth, async (req, res) => {
   res.json({ ok: true, name: u.name });
 });
 
+async function group(req, res) {
+  if (!(await isMember(req.user.id, req.params.id))) { res.status(403).json({ error: 'غير مسموح' }); return null; }
+  const { data: c } = await sb.from('conversations').select('id,kind,created_by').eq('id', req.params.id).maybeSingle();
+  if (!c || c.kind !== 'group') { res.status(400).json({ error: 'ليست مجموعة' }); return null; }
+  return c;
+}
+
+app.patch('/api/conversations/:id', auth, async (req, res) => {
+  const c = await group(req, res); if (!c) return;
+  if (c.created_by !== req.user.id) return res.status(403).json({ error: 'للمشرف فقط' });
+  const name = String(req.body.name || '').trim().slice(0, 60);
+  if (!name) return res.status(400).json({ error: 'اكتب اسم المجموعة' });
+  const { error } = await sb.from('conversations').update({ name }).eq('id', c.id);
+  if (error) return res.status(500).json({ error: 'تعذّر الحفظ' });
+  io.to('conv:' + c.id).emit('conv:changed', { id: c.id });
+  res.json({ ok: true });
+});
+
+// حذف عضو، أو مغادرة المجموعة، أو نقل الإشراف
+app.delete('/api/conversations/:id/members/:uid', auth, async (req, res) => {
+  const c = await group(req, res); if (!c) return;
+  const target = req.params.uid, self = target === req.user.id;
+  if (!self && c.created_by !== req.user.id) return res.status(403).json({ error: 'للمشرف فقط' });
+  const { error } = await sb.from('members').delete().eq('conv_id', c.id).eq('user_id', target);
+  if (error) return res.status(500).json({ error: 'تعذّر التنفيذ' });
+  if (target === c.created_by) {
+    const { data } = await sb.from('members').select('user_id').eq('conv_id', c.id).limit(1);
+    if (data && data[0]) await sb.from('conversations').update({ created_by: data[0].user_id }).eq('id', c.id);
+  }
+  const room = callRooms.get(c.id);
+  if (room && room.delete(target)) for (const sid of room.values()) io.to(sid).emit('call:peer-left', { convId: c.id, userId: target });
+  io.in('user:' + target).socketsLeave('conv:' + c.id);
+  io.to('user:' + target).to('conv:' + c.id).emit('conv:changed', { id: c.id });
+  res.json({ ok: true });
+});
+
+app.post('/api/conversations/:id/admin', auth, async (req, res) => {
+  const c = await group(req, res); if (!c) return;
+  if (c.created_by !== req.user.id || !(await isMember(req.body.userId, c.id))) return res.status(403).json({ error: 'غير مسموح' });
+  await sb.from('conversations').update({ created_by: req.body.userId }).eq('id', c.id);
+  io.to('conv:' + c.id).emit('conv:changed', { id: c.id });
+  res.json({ ok: true });
+});
+
+async function ownMessage(req, res) {
+  const { data: m } = await sb.from('messages').select('id,conv_id,sender_id,kind').eq('id', req.params.id).maybeSingle();
+  if (!m || m.sender_id !== req.user.id || !(await isMember(req.user.id, m.conv_id))) { res.status(403).json({ error: 'غير مسموح' }); return null; }
+  return m;
+}
+app.delete('/api/messages/:id', auth, async (req, res) => {
+  const m = await ownMessage(req, res); if (!m) return;
+  const { error } = await sb.from('messages').delete().eq('id', m.id);
+  if (error) return res.status(500).json({ error: 'تعذّر الحذف' });
+  io.to('conv:' + m.conv_id).emit('message:changed', m); res.json({ ok: true });
+});
+app.patch('/api/messages/:id', auth, async (req, res) => {
+  const m = await ownMessage(req, res); if (!m) return;
+  const body = String(req.body.body || '').trim().slice(0, 4000);
+  if (!body || m.kind !== 'text') return res.status(400).json({ error: 'لا يمكن التعديل' });
+  const { error } = await sb.from('messages').update({ body }).eq('id', m.id);
+  if (error) return res.status(500).json({ error: 'تعذّر التعديل' });
+  io.to('conv:' + m.conv_id).emit('message:changed', m); res.json({ ok: true });
+});
+
+app.patch('/api/me', auth, limit('me', 20), async (req, res) => {
+  const patch = {}, name = String(req.body.name || '').trim().slice(0, 50), pw = String(req.body.password || '');
+  if (name) patch.name = name;
+  if (pw) {
+    const { data } = await sb.from('users').select('pass_hash').eq('id', req.user.id).single();
+    if (pw.length < 6 || !data || !(await bcrypt.compare(String(req.body.old || ''), data.pass_hash))) return res.status(400).json({ error: 'كلمة السر الحالية خطأ أو الجديدة قصيرة' });
+    patch.pass_hash = await bcrypt.hash(pw, 10);
+  }
+  const { error } = await sb.from('users').update(patch).eq('id', req.user.id);
+  if (error) return res.status(500).json({ error: 'تعذّر الحفظ' });
+  res.json({ ok: true });
+});
+
+app.post('/api/conversations/:id/invite', auth, async (req, res) => {
+  const c = await group(req, res); if (!c) return;
+  if (c.created_by !== req.user.id) return res.status(403).json({ error: 'للمشرف فقط' });
+  res.json({ token: jwt.sign({ join: c.id }, JWT_SECRET, { expiresIn: '7d' }) });
+});
+app.post('/api/join', auth, async (req, res) => {
+  let convId;
+  try { convId = jwt.verify(req.body.token, JWT_SECRET).join; } catch (e) {}
+  if (!convId) return res.status(400).json({ error: 'رابط الدعوة منتهٍ أو غير صحيح' });
+  const { error } = await sb.from('members').upsert({ conv_id: convId, user_id: req.user.id });
+  if (error) return res.status(500).json({ error: 'تعذّر الانضمام' });
+  joinAndNotify(convId, [req.user.id]);
+  io.to('conv:' + convId).emit('conv:changed', { id: convId });
+  res.json({ id: convId });
+});
+
+app.post('/api/conversations/:id/photo', auth, limit('photo', 20), express.raw({ type: ['image/jpeg', 'image/png', 'image/webp'], limit: '5mb' }), async (req, res) => {
+  const c = await group(req, res); if (!c) return;
+  if (c.created_by !== req.user.id || !Buffer.isBuffer(req.body)) return res.status(400).json({ error: 'صورة غير مقبولة' });
+  const { error } = await sb.storage.from('media').upload('groups/' + c.id, req.body, { contentType: req.headers['content-type'], upsert: true, cacheControl: '60' });
+  if (error) return res.status(500).json({ error: 'تعذّر رفع الصورة' });
+  io.to('conv:' + c.id).emit('conv:changed', { id: c.id }); res.json({ ok: true });
+});
+
 app.get('/api/conversations/:id/messages', auth, async (req, res) => {
   if (!(await isMember(req.user.id, req.params.id))) return res.status(403).json({ error: 'غير مسموح' });
   let q = sb.from('messages').select('id,conv_id,sender_id,kind,body,media_url,duration,created_at')
     .eq('conv_id', req.params.id).order('created_at', { ascending: false }).limit(60);
   if (req.query.before) q = q.lt('created_at', req.query.before);
+  if (req.query.q) q = q.ilike('body', '%' + String(req.query.q).replace(/[\\%_]/g, '\\$&') + '%');
   const { data } = await q;
   res.json((data || []).reverse());
 });
 
+/* ---------- إضافات ---------- */
+const member = async (req, res, next) => (await isMember(req.user.id, req.params.id)) ? next() : res.status(403).json({ error: 'غير مسموح' });
+const saved = (res, r) => r.error ? res.status(500).json({ error: 'نفّذ ملف setup.sql في Supabase' }) : res.json({ ok: true });
+const changed = id => io.to('conv:' + id).emit('state', { convId: id });
+
+app.get('/api/conversations/:id/state', auth, member, async (req, res) => {
+  const id = req.params.id, reactions = {}, seen = {};
+  for (const r of await kvList(`react:${id}:`)) reactions[r.k.split(':')[2]] = r.v;
+  for (const r of await kvList(`seen:${id}:`)) seen[r.k.split(':')[2]] = r.v;
+  res.json({ reactions, seen, muted: !!(await kvGet(`mute:${req.user.id}:${id}`)), call: callRooms.has(id) });
+});
+app.post('/api/conversations/:id/seen', auth, member, async (req, res) => {
+  await kvSet(`seen:${req.params.id}:${req.user.id}`, new Date().toISOString()); changed(req.params.id); res.json({});
+});
+app.post('/api/conversations/:id/react', auth, member, async (req, res) => {
+  const { data: m } = await sb.from('messages').select('id').eq('id', req.body.msg).eq('conv_id', req.params.id).maybeSingle();
+  if (!m) return res.status(404).json({ error: 'الرسالة غير موجودة' });
+  const k = `react:${req.params.id}:${m.id}`, v = await kvGet(k) || {};
+  v[req.user.id] = String(req.body.emoji).slice(0, 4);
+  const r = await kvSet(k, v); changed(req.params.id); saved(res, r);
+});
+app.post('/api/conversations/:id/mute', auth, member, async (req, res) => {
+  const k = `mute:${req.user.id}:${req.params.id}`;
+  saved(res, req.body.on ? await kvSet(k, true) : await kvDel(k));
+});
+app.post('/api/block', auth, async (req, res) => {
+  const k = `block:${req.user.id}:${req.body.userId}`;
+  saved(res, req.body.on ? await kvSet(k, true) : await kvDel(k));
+});
+app.post('/api/report', auth, async (req, res) =>
+  saved(res, await kvSet(`report:${Date.now()}:${req.user.id}`, { target: req.body.userId, reason: String(req.body.reason || '').slice(0, 500) })));
+app.get('/api/push', auth, async (req, res) => res.json({ key: (await vapid || {}).publicKey }));
+app.post('/api/push', auth, async (req, res) => {
+  const s = req.body.sub;
+  if (!s || !String(s.endpoint).startsWith('https://')) return res.status(400).json({ error: 'طلب غير صحيح' });
+  const h = crypto.createHash('sha1').update(s.endpoint).digest('hex');
+  await sb.from('kv').delete().like('k', `push:%:${h}`);
+  saved(res, await kvSet(`push:${req.user.id}:${h}`, s));
+});
+async function endSessions(id) {
+  const r = await kvSet('logout:' + id, Math.floor(Date.now() / 1000) + 1);
+  await sb.from('kv').delete().like('k', `push:${id}:%`);
+  io.in('user:' + id).disconnectSockets();
+  return r;
+}
+app.post('/api/logout-all', auth, async (req, res) => saved(res, await endSessions(req.user.id)));
+app.delete('/api/me', auth, limit('del', 5), async (req, res) => {
+  const id = req.user.id;
+  const { data } = await sb.from('users').select('pass_hash').eq('id', id).single();
+  if (!data || !(await bcrypt.compare(String(req.body.password || ''), data.pass_hash))) return res.status(400).json({ error: 'كلمة السر خطأ' });
+  if ((await endSessions(id)).error) return res.status(500).json({ error: 'نفّذ ملف setup.sql في Supabase' });
+  const { data: own } = await sb.from('conversations').select('id').eq('created_by', id).eq('kind', 'group');
+  for (const c of own || []) {
+    const { data: next } = await sb.from('members').select('user_id').eq('conv_id', c.id).neq('user_id', id).limit(1);
+    if (next && next[0]) await sb.from('conversations').update({ created_by: next[0].user_id }).eq('id', c.id);
+  }
+  await sb.from('members').delete().eq('user_id', id);
+  saved(res, await sb.from('users').update({ name: 'حساب محذوف', email: `${id}@deleted.invalid`, pass_hash: 'x' }).eq('id', id));
+});
+
 /* ---------- رفع الملفات ---------- */
-app.post('/api/upload', auth, express.raw({ type: () => true, limit: '30mb' }), async (req, res) => {
+app.post('/api/upload', limit('up', 60), auth, express.raw({ type: () => true, limit: '30mb' }), async (req, res) => {
   if (!Buffer.isBuffer(req.body) || !req.body.length) return res.status(400).json({ error: 'ملف فارغ' });
   const type = String(req.headers['content-type'] || 'application/octet-stream').split(';')[0].trim();
   const ext = (type.split('/')[1] || 'bin').replace(/[^a-z0-9]/gi, '').slice(0, 8) || 'bin';
@@ -210,7 +412,7 @@ io.use(async (socket, next) => {
   try {
     const p = jwt.verify(socket.handshake.auth.token, JWT_SECRET);
     const { data } = await sb.from('users').select('id,name').eq('id', p.id).maybeSingle();
-    if (!data) return next(new Error('auth'));
+    if (!data || p.iat < (await kvGet('logout:' + p.id) || 0)) return next(new Error('auth'));
     socket.user = data;
     next();
   } catch (e) { next(new Error('auth')); }
@@ -219,12 +421,24 @@ io.use(async (socket, next) => {
 io.on('connection', socket => {
   const uid = socket.user.id;
   const joined = new Set();
+  // حماية من البيانات الفارغة أو الخاطئة
+  socket.use((packet, next) => {
+    if (!packet[1] || typeof packet[1] !== 'object') packet[1] = {};
+    for (let i = packet.length - 1; i > 1; i--) if (typeof packet[i] !== 'function') packet.splice(i, 1);
+    next();
+  });
+
+  socket.on('typing', ({ convId }) => {
+    if (socket.rooms.has('conv:' + convId)) socket.to('conv:' + convId).emit('typing', { convId, name: socket.user.name });
+  });
+  socket.on('online', ({ id }, ack) => ack && ack(io.sockets.adapter.rooms.has('user:' + id)));
 
   socket.on('message:send', async (p, ack) => {
     try {
       p = p || {};
       if (!['text', 'audio', 'image', 'video', 'file'].includes(p.kind)) throw new Error('kind');
       if (!(await isMember(uid, p.convId))) throw new Error('member');
+      if (await blocked(p.convId, uid)) throw new Error('blocked');
       const row = {
         conv_id: p.convId, sender_id: uid, kind: p.kind,
         body: String(p.body || '').slice(0, 4000) || null,
@@ -232,18 +446,20 @@ io.on('connection', socket => {
       };
       if (p.kind === 'text') { if (!row.body) throw new Error('empty'); }
       else {
-        if (!p.mediaUrl || !String(p.mediaUrl).startsWith(SUPABASE_URL)) throw new Error('url');
+        if (!p.mediaUrl || !String(p.mediaUrl).startsWith(`${SUPABASE_URL}/storage/v1/object/public/media/`)) throw new Error('url');
         row.media_url = p.mediaUrl;
       }
       const { data, error } = await sb.from('messages').insert(row).select().single();
       if (error) throw error;
       io.to('conv:' + p.convId).emit('message:new', data);
       if (ack) ack({ ok: true });
+      notify(p.convId, uid, socket.user.name, row.body || 'رسالة وسائط').catch(console.error);
     } catch (e) { if (ack) ack({ ok: false }); }
   });
 
   socket.on('call:start', async ({ convId, video } = {}) => {
-    if (!(await isMember(uid, convId))) return;
+    if (!(await isMember(uid, convId)) || await blocked(convId, uid)) return;
+    notify(convId, uid, socket.user.name, 'مكالمة واردة').catch(console.error);
     const { data: c } = await sb.from('conversations').select('name,kind').eq('id', convId).maybeSingle();
     socket.to('conv:' + convId).emit('call:incoming', {
       convId, video: !!video, from: { id: uid, name: socket.user.name },
