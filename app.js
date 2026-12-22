@@ -317,8 +317,14 @@ async function startCall(video) { if (call || !cur) return; const ok = await joi
 async function joinCall(convId, video) {
   if (call) return false;
   let local;
-  try { local = await navigator.mediaDevices.getUserMedia({ audio: true, video: video ? { facingMode: 'user' } : false }); }
-  catch (e) { toast('اسمح للمتصفح باستخدام المايك' + (video ? ' والكاميرا' : '')); return false; }
+  const ask = v => navigator.mediaDevices.getUserMedia({ audio: true, video: v ? { facingMode: 'user' } : false });
+  try {
+    try { local = await ask(video); }
+    catch (e) { if (!video) throw e; local = await ask(false); video = false; toast('تعذّر تشغيل الكاميرا، المكالمة صوتية', 6000); }
+  } catch (e) {
+    const why = { NotAllowedError: 'الإذن مرفوض، اسمح بالمايك من إعدادات الموقع', NotReadableError: 'المايك مشغول بتطبيق آخر، أعد تشغيل الهاتف', NotFoundError: 'لم يُعثر على مايك' }[e.name] || 'تعذّر تشغيل المايك';
+    toast(why + ' (' + e.name + ')', 10000); return false;
+  }
   call = { convId, video, local, peers: new Map(), pend: new Map() };
   $('tiles').textContent = ''; $('callView').hidden = false;
   $('cCam').hidden = !video; $('cMute').classList.remove('off'); $('cCam').classList.remove('off');
