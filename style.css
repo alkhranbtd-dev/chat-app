@@ -124,3 +124,20 @@ button.primary{background:linear-gradient(135deg,var(--acc),var(--g2));box-shado
 .status-text{font-size:1.3rem;text-align:center;white-space:pre-wrap}
 .stickers{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
 .stickers img{width:100%}
+
+/* إصلاح تداخل الشاشة على الجوال */
+#msgs .msg,#msgs .msg.me{display:block;min-width:90px;max-width:85%}
+#msgs .msg video{width:260px;max-width:100%}
+#composer{gap:2px;padding-inline:4px}
+#composer button{font-size:20px;padding:8px 6px}
+#composer textarea{flex:1;min-width:0;font-size:16px}
+#chatBox>header{gap:4px;padding-inline:6px}
+#chatBox>header button{padding:6px;flex:none}
+#chatBox header .title{gap:6px}
+#chatBox header .av{width:38px;height:38px;flex:none}
+#chatBox header b{font-size:17px;min-width:0;flex:1}
+#msgs .msg.me{flex:none}
+#msgs .msg.me b{font-family:inherit}
+#chAv{position:relative;overflow:hidden}
+#chAv img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+#listView header button{padding:6px}

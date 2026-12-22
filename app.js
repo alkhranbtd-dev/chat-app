@@ -143,7 +143,7 @@ function addMsg(m) {
   if (m.kind === 'text') b.append(el('div', '', m.body));
   else if (m.kind === 'audio') { const a = el('audio'); a.controls = true; a.preload = 'metadata'; a.src = m.media_url; b.append(a); }
   else if (m.kind === 'image') { const i = el('img'); i.src = m.media_url; i.loading = 'lazy'; i.onclick = () => window.open(m.media_url, '_blank'); b.append(i); }
-  else if (m.kind === 'video') { const v = el('video'); v.controls = true; v.playsInline = true; v.preload = 'metadata'; v.src = m.media_url; b.append(v); }
+  else if (m.kind === 'video') { const v = el('video'); v.controls = true; v.playsInline = true; v.preload = 'metadata'; v.src = m.media_url + '#t=0.1'; b.append(v); }
   else { const a = el('a', '', '📎 ' + (m.body || 'ملف')); a.href = m.media_url; a.target = '_blank'; a.rel = 'noopener'; b.append(a); }
   b.append(el('div', 'tm', hm(m.created_at)));
   if (m.body && m.body.includes('@' + me.name)) b.style.outline = '2px solid #d4af5a';
@@ -172,7 +172,7 @@ function send(p) { return new Promise(res => socket.timeout(15000).emit('message
 const txt = $('txt');
 function syncBtns() { const has = txt.value.trim().length > 0; $('btnSend').hidden = !has; $('btnMic').hidden = has; }
 txt.addEventListener('input', () => { txt.style.height = 'auto'; txt.style.height = Math.min(txt.scrollHeight, 120) + 'px'; syncBtns(); });
-async function sendText() { const t = txt.value.trim(); if (!t) return; txt.value = ''; txt.style.height = 'auto'; syncBtns(); const q = replyTo; replyTo = ''; txt.placeholder = 'اكتب رسالة…';
+async function sendText() { const t = txt.value.trim(); if (!t) return; txt.value = ''; txt.style.height = 'auto'; syncBtns(); const q = replyTo; replyTo = ''; txt.placeholder = 'رسالة…';
   const r = await send({ kind: 'text', body: q + t }); if ((!r || !r.ok) && !txt.value) { txt.value = t; syncBtns(); } }
 $('btnSend').onclick = sendText;
 txt.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && window.innerWidth > 820) { e.preventDefault(); sendText(); } });
@@ -290,11 +290,17 @@ $('chatTitle').onclick = () => {
 };
 
 /* ---------- المكالمات ---------- */
+const tone = new Audio('/ringtone.mp3'); tone.loop = true;
 function ring(on) {
-  clearInterval(ringTimer); if (!on) return;
-  const beep = () => { try { ring.ctx = ring.ctx || new (window.AudioContext || window.webkitAudioContext)(); const o = ring.ctx.createOscillator(), g = ring.ctx.createGain(); o.frequency.value = 520; g.gain.value = .15; o.connect(g); g.connect(ring.ctx.destination); o.start(); o.stop(ring.ctx.currentTime + .4); if (navigator.vibrate) navigator.vibrate([300, 150, 300]); } catch (e) {} };
-  beep(); ringTimer = setInterval(beep, 1800);
+  clearInterval(ringTimer); tone.pause(); if (navigator.vibrate) navigator.vibrate(0); if (!on) return;
+  const beep = () => { try { ring.ctx = ring.ctx || new (window.AudioContext || window.webkitAudioContext)(); ring.ctx.resume(); const o = ring.ctx.createOscillator(), g = ring.ctx.createGain(); o.frequency.value = 520; g.gain.value = .15; o.connect(g); g.connect(ring.ctx.destination); o.start(); o.stop(ring.ctx.currentTime + .4); } catch (e) {} };
+  const buzz = () => { if (incData && navigator.vibrate) navigator.vibrate([300, 150, 300]); };
+  buzz(); tone.currentTime = 0;
+  const mine = ringTimer = setInterval(buzz, 1800);
+  tone.play().catch(() => { if (ringTimer !== mine) return; clearInterval(mine); ringTimer = setInterval(() => { beep(); buzz(); }, 1800); beep(); });
 }
+// المتصفح لا يشغّل الصوت قبل أول لمسة
+document.addEventListener('click', () => { tone.muted = true; tone.play().then(() => { if (!incData && !ring.out) tone.pause(); tone.muted = false; }).catch(() => { tone.muted = false; }); }, { once: true, capture: true });
 function hideIncoming() { $('incoming').hidden = true; ring(false); clearTimeout(hideIncoming.t); incData = null; }
 function onIncoming(d) {
   if (call || incData) return;
@@ -668,6 +674,121 @@ if (navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia && !/Androi
     swap(screen); screen.onended = () => call && swap(call.local.getVideoTracks()[0]);
   });
 }
+
+// رنين الانتظار عند المتصل
+function stopOut() { if (!ring.out) return; clearTimeout(ring.out); ring.out = 0; ring(false); }
+const baseStart = startCall, baseClose = closeCall, baseTile = addTile;
+startCall = async video => {
+  if (call || !cur) return;
+  await baseStart(video);
+  if (call && !call.peers.size) { ring(true); ring.out = setTimeout(stopOut, 45000); }
+};
+closeCall = () => { stopOut(); baseClose(); };
+addTile = (id, label, stream, mine) => { if (!mine) stopOut(); baseTile(id, label, stream, mine); };
+
+// رفع أسرع مع نسبة التقدم
+const baseUpload = upload;
+upload = async blob => {
+  if (blob.size > 30 * 1024 * 1024) return baseUpload(blob);
+  try {
+    const type = blob.type || 'application/octet-stream';
+    const j = await post('/api/upload-url', { type });
+    await new Promise((res, rej) => {
+      const x = new XMLHttpRequest(); x.open('PUT', j.put);
+      x.setRequestHeader('Content-Type', type); x.setRequestHeader('Cache-Control', 'max-age=31536000');
+      x.upload.onprogress = e => e.lengthComputable && toast('جارٍ الإرسال ' + Math.round(e.loaded / e.total * 100) + '%', 60000);
+      x.onload = () => x.status < 300 ? res() : rej(new Error('upload')); x.onerror = rej; x.send(blob);
+    });
+    $('toast').hidden = true; return j.url;
+  } catch (e) { return baseUpload(blob); }
+};
+
+// من شاهد الحالة، وتحميل مسبق للصور
+const baseShow = showStatus;
+showStatus = s => {
+  baseShow(s);
+  if (s.uid !== me.id) return post('/api/statuses/view', { uid: s.uid, at: s.at }).catch(() => {});
+  const box = el('div', 'mem', '👁️ …'); $('modalBox').append(box);
+  api('/api/statuses/' + s.at + '/views').then(v => box.textContent = '👁️ ' + v.length + (v.length ? ' · ' + v.join('، ') : '')).catch(() => box.remove());
+};
+statusBtn.addEventListener('click', () => api('/api/statuses').then(l => l.filter(s => s.url && !s.video).slice(0, 10).forEach(s => { new Image().src = s.url; })).catch(() => {}));
+
+// صوت الرسالة الجديدة
+function ding() {
+  try {
+    const c = ring.ctx = ring.ctx || new (window.AudioContext || window.webkitAudioContext)(); c.resume();
+    [[880, 0], [1320, .12]].forEach(([f, t]) => {
+      const o = c.createOscillator(), g = c.createGain(); o.frequency.value = f;
+      g.gain.setValueAtTime(.2, c.currentTime + t); g.gain.exponentialRampToValueAtTime(.001, c.currentTime + t + .3);
+      o.connect(g); g.connect(c.destination); o.start(c.currentTime + t); o.stop(c.currentTime + t + .3);
+    });
+  } catch (e) {}
+}
+const baseBind = bindExtra;
+bindExtra = s => { baseBind(s); s.on('message:new', m => { if (me && m.sender_id !== me.id && !call) ding(); }); };
+
+// زر الرجوع في الهاتف: لا يخرج من التطبيق إلى شاشة سوداء
+const trap = () => { if (!history.state) history.pushState({ a: 1 }, ''); };
+document.addEventListener('click', trap, true);
+document.addEventListener('touchend', trap, true);
+addEventListener('popstate', () => {
+  if (!$('modal').hidden) closeModal();
+  else if (cur) $('btnBack').click();
+  history.pushState({ a: 1 }, '');
+});
+
+// صورتي، رمز الاستعادة، آخر ظهور، الرد على الحالة، سجل المكالمات
+const accountBefore = document.querySelector('#listView .me').onclick;
+document.querySelector('#listView .me').onclick = () => {
+  accountBefore();
+  option('🖼️ تغيير صورتي', () => attempt(async () => {
+    let [f] = await pickFile('image/*'); if (!f) return;
+    f = await shrink(f);
+    await api('/api/me/photo', { method: 'POST', headers: { 'Content-Type': f.type }, body: f }); closeModal(); toast('تغيّرت صورتك'); loadConvs();
+  }));
+  option('🔑 رمز استعادة كلمة السر', () => attempt(async () => {
+    const { code } = await post('/api/recovery-code');
+    prompt('انسخ الرمز واحفظه في مكان آمن، فلن يظهر مرة أخرى', code);
+  }));
+};
+const forgot = el('button', 'opt', 'نسيت كلمة السر؟'); forgot.type = 'button'; $('auth').append(forgot);
+forgot.onclick = () => {
+  const email = prompt('بريدك'), code = email && prompt('رمز الاستعادة'), password = code && prompt('كلمة السر الجديدة');
+  if (password) attempt(async () => { await post('/api/recover', { email, code, password }); toast('تغيّرت كلمة السر، سجّل الدخول'); });
+};
+const infoBeforeLast = $('chatTitle').onclick;
+$('chatTitle').onclick = () => {
+  if (!cur) return;
+  infoBeforeLast();
+  if (cur.kind !== 'dm') return;
+  const box = el('div', 'mem', ''); $('modalBox').prepend(box);
+  api('/api/conversations/' + cur.id + '/last').then(r => { if (r.at) box.textContent = 'آخر ظهور: ' + new Date(r.at).toLocaleString('ar'); }).catch(() => {});
+};
+const stateBefore = loadState;
+loadState = async () => {
+  const c = cur;
+  if (c && c.photo && $('chAv').dataset.c !== String(c.id)) { $('chAv').dataset.c = c.id; $('chAv').textContent = ''; $('chAv').append(...avatar(c).childNodes); }
+  await stateBefore();
+};
+const showBefore = showStatus;
+showStatus = s => {
+  showBefore(s);
+  if (s.uid === me.id) return;
+  option('↩️ رد على الحالة', () => {
+    const c = convs.find(x => x.kind === 'dm' && x.members.some(m => m.id === s.uid));
+    if (!c) return toast('ابدأ محادثة معه أولًا');
+    const t = prompt('ردّك'); if (!t) return;
+    send({ convId: c.id, kind: 'text', body: '↩️ على حالتك «' + (s.text || 'صورة أو فيديو').slice(0, 40) + '»\n' + t }); closeModal(); toast('أُرسل الرد');
+  });
+};
+const logBtn = el('button', '', '📞'); logBtn.title = 'سجل المكالمات'; $('btnNew').before(logBtn);
+logBtn.onclick = () => attempt(async () => {
+  const list = await api('/api/calls');
+  openModal(b => {
+    b.append(el('h3', '', list.length ? 'سجل المكالمات' : 'لا توجد مكالمات بعد'));
+    list.forEach(x => b.append(el('div', 'mem', (x.video ? '🎥 ' : '📞 ') + (x.from === me.id ? 'صادرة · ' : 'واردة · ') + x.chat + ' · ' + x.name + ' · ' + new Date(x.at).toLocaleString('ar'))));
+  });
+});
 
 /* ---------- تشغيل ---------- */
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});

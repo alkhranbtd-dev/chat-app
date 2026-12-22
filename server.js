@@ -54,7 +54,7 @@ app.use(express.json({ limit: '1mb' }));
 const FILES = {
   '/': 'index.html', '/app.js': 'app.js', '/style.css': 'style.css',
   '/manifest.json': 'manifest.json', '/sw.js': 'sw.js',
-  '/icon-192.png': 'icon-192.png', '/icon-512.png': 'icon-512.png'
+  '/ringtone.mp3': 'ringtone.mp3', '/icon-192.png': 'icon-192.png', '/icon-512.png': 'icon-512.png'
 };
 for (const [route, file] of Object.entries(FILES)) {
   app.get(route, (req, res) => res.sendFile(path.join(__dirname, file)));
@@ -164,7 +164,7 @@ async function convList(uid) {
     const last = (lasts[ids.indexOf(c.id)].data || [])[0] || null;
     let name = c.name;
     if (c.kind === 'dm') { const o = members.find(u => u.id !== uid); name = o ? o.name : 'محادثة'; }
-    return { id: c.id, kind: c.kind, name, members, last, admin: c.created_by, photo: c.kind === 'group' ? sb.storage.from('media').getPublicUrl('groups/' + c.id).data.publicUrl : null, created_at: c.created_at };
+    return { id: c.id, kind: c.kind, name, members, last, admin: c.created_by, photo: sb.storage.from('media').getPublicUrl(c.kind === 'group' ? 'groups/' + c.id : 'avatars/' + (members.find(m => m.id !== uid) || {}).id).data.publicUrl, created_at: c.created_at };
   });
   const cleared = new Map((await kvList(`cleared:${uid}:`)).map(r => [r.k.split(':')[2], r.v]));
   for (let i = out.length - 1; i >= 0; i--) {
@@ -449,6 +449,57 @@ app.delete('/api/conversations/:id', auth, member, async (req, res) => {
   res.json({ ok: true });
 });
 
+// رفع مباشر إلى التخزين (أسرع)
+app.post('/api/upload-url', auth, limit('up2', 60), async (req, res) => {
+  const ext = String(req.body.type || '').split(';')[0].split('/')[1] || 'bin';
+  const file = `${req.user.id}/${crypto.randomUUID()}.${ext.replace(/[^a-z0-9]/gi, '').slice(0, 8)}`;
+  const { data, error } = await sb.storage.from('media').createSignedUploadUrl(file);
+  if (error) return res.status(500).json({ error: 'تعذّر الرفع' });
+  res.json({ put: data.signedUrl, url: sb.storage.from('media').getPublicUrl(file).data.publicUrl });
+});
+// مشاهدات الحالة
+app.post('/api/statuses/view', auth, async (req, res) => {
+  const { uid, at } = req.body;
+  if (uid !== req.user.id && await kvGet(`status:${uid}:${at}`)) await kvSet(`view:${uid}:${at}:${req.user.id}`, { name: req.user.name });
+  res.json({});
+});
+app.get('/api/statuses/:at/views', auth, async (req, res) => res.json((await kvList(`view:${req.user.id}:${req.params.at}:`)).map(r => r.v.name)));
+
+app.post('/api/me/photo', auth, limit('avatar', 20), express.raw({ type: ['image/jpeg', 'image/png', 'image/webp'], limit: '5mb' }), async (req, res) => {
+  if (!Buffer.isBuffer(req.body)) return res.status(400).json({ error: 'صورة غير مقبولة' });
+  const { error } = await sb.storage.from('media').upload('avatars/' + req.user.id, req.body, { contentType: req.headers['content-type'], upsert: true, cacheControl: '60' });
+  if (error) return res.status(500).json({ error: 'تعذّر رفع الصورة' });
+  res.json({ ok: true });
+});
+app.get('/api/conversations/:id/last', auth, member, async (req, res) => {
+  const { data } = await sb.from('members').select('user_id').eq('conv_id', req.params.id).neq('user_id', req.user.id).limit(1);
+  res.json({ at: data && data[0] ? await kvGet('last:' + data[0].user_id) : null });
+});
+app.get('/api/calls', auth, async (req, res) => {
+  const out = [];
+  for (const c of await convList(req.user.id))
+    for (const r of await kvList(`calls:${c.id}:`)) out.push({ ...r.v, chat: c.name, at: +r.k.split(':')[2] });
+  res.json(out.sort((a, b) => b.at - a.at).slice(0, 50));
+});
+// استعادة كلمة السر برمز يحفظه المستخدم
+app.post('/api/recovery-code', auth, limit('code', 10), async (req, res) => {
+  const code = crypto.randomBytes(8).toString('hex');
+  const r = await kvSet('recovery:' + req.user.id, await bcrypt.hash(code, 10));
+  if (r.error) return saved(res, r);
+  res.json({ code });
+});
+app.post('/api/recover', limit('recover', 8), async (req, res) => {
+  const email = String(req.body.email || '').trim().toLowerCase(), pw = String(req.body.password || '');
+  if (pw.length < 6) return res.status(400).json({ error: 'كلمة السر قصيرة' });
+  const { data: u } = await sb.from('users').select('id').eq('email', email).maybeSingle();
+  const hash = u && await kvGet('recovery:' + u.id);
+  if (!hash || !(await bcrypt.compare(String(req.body.code || '').trim(), hash))) return res.status(400).json({ error: 'البريد أو الرمز غير صحيح' });
+  const { error } = await sb.from('users').update({ pass_hash: await bcrypt.hash(pw, 10) }).eq('id', u.id);
+  if (error) return res.status(500).json({ error: 'تعذّر الحفظ' });
+  await kvDel('recovery:' + u.id); await endSessions(u.id);
+  res.json({ ok: true });
+});
+
 /* ---------- رفع الملفات ---------- */
 app.post('/api/upload', limit('up', 60), auth, express.raw({ type: () => true, limit: '30mb' }), async (req, res) => {
   if (!Buffer.isBuffer(req.body) || !req.body.length) return res.status(400).json({ error: 'ملف فارغ' });
@@ -486,6 +537,7 @@ io.on('connection', socket => {
   socket.on('typing', ({ convId }) => {
     if (socket.rooms.has('conv:' + convId)) socket.to('conv:' + convId).emit('typing', { convId, name: socket.user.name });
   });
+  socket.on('disconnect', () => { kvSet('last:' + uid, new Date().toISOString()).then(() => {}, () => {}); });
   socket.on('online', ({ id }, ack) => ack && ack(io.sockets.adapter.rooms.has('user:' + id)));
 
   socket.on('message:send', async (p, ack) => {
@@ -508,12 +560,13 @@ io.on('connection', socket => {
       if (error) throw error;
       io.to('conv:' + p.convId).emit('message:new', data);
       if (ack) ack({ ok: true });
-      notify(p.convId, uid, socket.user.name, row.body === 'sticker' ? 'ملصق' : row.body || 'رسالة وسائط').catch(console.error);
+      notify(p.convId, uid, socket.user.name, row.body === 'sticker' ? '🌟 ملصق' : row.kind === 'text' ? row.body : ({ image: '🖼️ صورة', video: '🎞️ فيديو', audio: '🎤 رسالة صوتية', file: '📎 ملف' }[row.kind] || 'رسالة جديدة')).catch(console.error);
     } catch (e) { if (ack) ack({ ok: false }); }
   });
 
   socket.on('call:start', async ({ convId, video } = {}) => {
     if (!(await isMember(uid, convId)) || await blocked(convId, uid)) return;
+    kvSet(`calls:${convId}:${Date.now()}`, { from: uid, name: socket.user.name, video: !!video }).then(() => {}, () => {});
     notify(convId, uid, socket.user.name, 'مكالمة واردة').catch(console.error);
     const { data: c } = await sb.from('conversations').select('name,kind').eq('id', convId).maybeSingle();
     socket.to('conv:' + convId).emit('call:incoming', {
