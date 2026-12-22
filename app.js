@@ -857,6 +857,57 @@ document.querySelector('#listView .me').onclick = () => {
   option('👁️ عرض صورتي', () => attempt(async () => viewPhoto(await myPhoto(), 'صورتي', true)));
 };
 
+// نغمات متعددة بالتناوب
+let tones = [];
+Promise.all(['', 2, 3, 4, 5].map(n => fetch('/ringtone' + n + '.mp3', { method: 'HEAD' }).then(r => r.ok && '/ringtone' + n + '.mp3').catch(() => false))).then(l => tones = l.filter(Boolean));
+const ringOne = ring;
+ring = on => {
+  if (on && tones.length) { const k = +localStorage.getItem('tone') || 0; tone.src = tones[k % tones.length]; localStorage.setItem('tone', k + 1); }
+  ringOne(on);
+};
+
+// خلفية المحادثة (على هذا الهاتف)
+function paintWall() {
+  const w = (cur && localStorage.getItem('wall:' + cur.id)) || localStorage.getItem('wall');
+  Object.assign($('msgs').style, { backgroundImage: w ? 'url(' + w + ')' : '', backgroundSize: 'cover', backgroundPosition: 'center' });
+}
+async function chooseWall(key) {
+  const [f] = await pickFile('image/*'); if (!f) return;
+  const img = await createImageBitmap(f), k = Math.min(1, 1000 / Math.max(img.width, img.height)), cv = el('canvas');
+  cv.width = img.width * k; cv.height = img.height * k; cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
+  try { localStorage.setItem(key, cv.toDataURL('image/jpeg', .7)); } catch (e) { throw new Error('الصورة كبيرة جدًا'); }
+  paintWall(); closeModal();
+}
+const stateWall = loadState;
+loadState = () => { paintWall(); return stateWall(); };
+
+// الإعدادات
+$('btnOut').style.display = 'none';
+const gear = el('button', '', '⚙️'); gear.title = 'الإعدادات'; $('btnOut').before(gear);
+gear.onclick = () => openModal(b => {
+  b.append(el('h3', '', 'الإعدادات'));
+  option('👤 حسابي', () => document.querySelector('#listView .me').click());
+  option('🖼️ خلفية المحادثات', () => attempt(() => chooseWall('wall')));
+  option('↩️ الخلفية الأصلية', () => { Object.keys(localStorage).filter(k => k.startsWith('wall')).forEach(k => localStorage.removeItem(k)); paintWall(); closeModal(); });
+  option('🚪 تسجيل الخروج', () => confirm('تسجيل الخروج؟') && (closeModal(), logout()));
+});
+const infoBeforeExtra = $('chatTitle').onclick;
+$('chatTitle').onclick = () => {
+  if (!cur) return;
+  infoBeforeExtra();
+  const c = cur;
+  option('🖼️ خلفية هذه المحادثة', () => attempt(() => chooseWall('wall:' + c.id)));
+  if (c.kind === 'group' && c.admin !== me.id) return;
+  option('⏱️ الرسائل المؤقتة', () => attempt(async () => {
+    const now = await api('/api/conversations/' + c.id + '/ttl');
+    openModal(b => {
+      b.append(el('h3', '', 'الرسائل المؤقتة'));
+      [['إيقاف', 0], ['تختفي بعد 24 ساعة', 86400], ['تختفي بعد 7 أيام', 604800]].forEach(([name, sec]) =>
+        option(((now.sec || 0) === sec ? '✔ ' : '') + name, () => attempt(async () => { await post('/api/conversations/' + c.id + '/ttl', { sec }); closeModal(); toast('تم'); })));
+    });
+  }));
+};
+
 /* ---------- تشغيل ---------- */
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
 let deferredInstall = null;

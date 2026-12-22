@@ -54,7 +54,7 @@ app.use(express.json({ limit: '1mb' }));
 const FILES = {
   '/': 'index.html', '/app.js': 'app.js', '/style.css': 'style.css',
   '/manifest.json': 'manifest.json', '/sw.js': 'sw.js',
-  '/ringtone.mp3': 'ringtone.mp3', '/icon-192.png': 'icon-192.png', '/icon-512.png': 'icon-512.png'
+  '/ringtone.mp3': 'ringtone.mp3', '/ringtone2.mp3': 'ringtone2.mp3', '/ringtone3.mp3': 'ringtone3.mp3', '/ringtone4.mp3': 'ringtone4.mp3', '/ringtone5.mp3': 'ringtone5.mp3', '/icon-192.png': 'icon-192.png', '/icon-512.png': 'icon-512.png'
 };
 for (const [route, file] of Object.entries(FILES)) {
   app.get(route, (req, res) => res.sendFile(path.join(__dirname, file)));
@@ -498,6 +498,24 @@ app.post('/api/recover', limit('recover', 8), async (req, res) => {
   if (error) return res.status(500).json({ error: 'تعذّر الحفظ' });
   await kvDel('recovery:' + u.id); await endSessions(u.id);
   res.json({ ok: true });
+});
+
+// الرسائل المؤقتة
+async function sweep() {
+  for (const r of await kvList('ttl:')) {
+    const convId = r.k.slice(4), { sec, since } = r.v;
+    const { data } = await sb.from('messages').delete().eq('conv_id', convId).gte('created_at', since)
+      .lt('created_at', new Date(Date.now() - sec * 1000).toISOString()).select('id');
+    if (data && data.length) io.to('conv:' + convId).emit('message:changed', { conv_id: /^\d+$/.test(convId) ? +convId : convId });
+  }
+}
+setInterval(() => sweep().catch(console.error), 60e3);
+app.get('/api/conversations/:id/ttl', auth, member, async (req, res) => res.json(await kvGet('ttl:' + req.params.id) || {}));
+app.post('/api/conversations/:id/ttl', auth, member, async (req, res) => {
+  const { data: c } = await sb.from('conversations').select('kind,created_by').eq('id', req.params.id).maybeSingle();
+  if (!c || (c.kind === 'group' && c.created_by !== req.user.id)) return res.status(403).json({ error: 'للمشرف فقط' });
+  const sec = [86400, 604800].includes(req.body.sec) ? req.body.sec : 0, k = 'ttl:' + req.params.id;
+  saved(res, sec ? await kvSet(k, { sec, since: new Date().toISOString() }) : await kvDel(k));
 });
 
 /* ---------- رفع الملفات ---------- */
