@@ -371,9 +371,16 @@ async function makePeer(uid, init) {
   pc.onicecandidate = e => e.candidate && socket.emit('call:signal', { convId: call.convId, to: uid, data: { ice: e.candidate } });
   pc.ontrack = e => addTile(uid, nameOf(uid), e.streams[0], false);
   pc.onconnectionstatechange = () => {
-    clearTimeout(p.drop);
-    if (['disconnected', 'failed'].includes(pc.connectionState)) p.drop = setTimeout(() => { if (call && call.peers.get(uid) === p && pc.connectionState !== 'connected') removePeer(uid); }, 10000);
-    if (pc.connectionState === 'failed') toast('تعذّر الاتصال بـ ' + nameOf(uid) + ' (قد تحتاج شبكة أخرى)'); };
+    clearTimeout(p.drop); clearTimeout(p.fix);
+    if (pc.connectionState === 'connected') return;
+    if (!['disconnected', 'failed'].includes(pc.connectionState)) return;
+    toast('الشبكة ضعيفة، جارٍ إعادة الاتصال…', 4000);
+    if (init) p.fix = setTimeout(async () => {
+      if (!call || call.peers.get(uid) !== p || pc.connectionState === 'connected') return;
+      try { const o = await pc.createOffer({ iceRestart: true }); await pc.setLocalDescription(o); socket.emit('call:signal', { convId: call.convId, to: uid, data: { sdp: pc.localDescription } }); } catch (e) {}
+    }, 2000);
+    p.drop = setTimeout(() => { if (call && call.peers.get(uid) === p && pc.connectionState !== 'connected') removePeer(uid); }, 60000);
+  };
   if (init) { const o = await pc.createOffer(); await pc.setLocalDescription(o); socket.emit('call:signal', { convId: call.convId, to: uid, data: { sdp: pc.localDescription } }); }
   return p;
 }
@@ -986,7 +993,7 @@ $('btnBack').addEventListener('click', endSelect);
 
 /* شكل كل رسالة */
 function decorate(m, b) {
-  b.addEventListener('contextmenu', e => { e.preventDefault(); if (m.sender_id === me.id) startSelect(m.id); else msgMenu(m); });
+  b.addEventListener('contextmenu', e => { e.preventDefault(); msgMenu(m); });
   const dots = el('button', 'dots', '⋮'); dots.onclick = e => { e.stopPropagation(); msgMenu(m); };
   if (String(m.body).startsWith('🔒1:')) {
     [...b.children].forEach(c => { if (!c.classList.contains('tm') && !c.classList.contains('who')) c.remove(); });
@@ -1508,6 +1515,110 @@ gear.onclick = () => {
   gearTen();
   option('🔠 حجم خط الرسائل', () => openModal(() => [['صغير', .85], ['عادي', 1], ['كبير', 1.25], ['كبير جدًا', 1.5]].forEach(([name, z]) => option(name, () => { localStorage.setItem('zoom', z); zoom(); closeModal(); }))));
 };
+
+/* جهات الاتصال: اختيار دون كتابة إيميل */
+const contacts = () => [...new Map(convs.flatMap(c => c.members).filter(p => p.id !== me.id).map(p => [p.id, p])).values()];
+function pickPeople(title, list, withName, done) {
+  openModal(b => {
+    b.append(el('h3', '', title)); const chosen = new Set(), name = el('input');
+    if (withName) { name.placeholder = 'اسم المجموعة'; b.append(name); }
+    list.forEach(p => { const x = option('⬜ ' + p.name, () => { chosen.has(p.id) ? chosen.delete(p.id) : chosen.add(p.id); x.textContent = (chosen.has(p.id) ? '✅ ' : '⬜ ') + p.name; }); });
+    if (!list.length) b.append(el('div', 'mem', 'لا توجد جهات بعد، ابحث بالاسم أولًا'));
+    const go = option('تم', () => { if (!chosen.size) return toast('اختر شخصًا'); if (withName && !name.value.trim()) return toast('اكتب اسم المجموعة'); go.disabled = true; attempt(async () => { await done([...chosen], name.value.trim()); closeModal(); }).finally(() => go.disabled = false); });
+  });
+}
+const newByEmail = $('btnNew').onclick;
+$('btnNew').onclick = () => openModal(b => {
+  b.append(el('h3', '', 'محادثة جديدة'));
+  const q = el('input'), found = el('div'); q.placeholder = '🔎 ابحث بالاسم (3 أحرف)'; b.append(q, found);
+  let timer;
+  q.oninput = () => { clearTimeout(timer); timer = setTimeout(() => attempt(async () => {
+    const value = q.value.trim(), list = await api('/api/users?q=' + encodeURIComponent(value)); if (q.value.trim() !== value) return;
+    found.textContent = '';
+    list.forEach(p => option('💬 ' + p.name, () => attempt(async () => { const r = await post('/api/conversations/dm', { userId: p.id }); closeModal(); await loadConvs(); openConv(r.id); }), found));
+    if (!list.length && value.length > 2) found.append(el('div', 'mem', 'لا نتائج'));
+  }), 400); };
+  option('👥 مجموعة من جهاتي', () => pickPeople('مجموعة جديدة', contacts(), true, async (ids, name) => { const r = await post('/api/conversations/group', { name, ids }); await loadConvs(); openConv(r.id); }));
+  option('✉️ بالإيميل', newByEmail);
+});
+const infoPick = $('chatTitle').onclick;
+$('chatTitle').onclick = () => {
+  if (!cur) return; infoPick(); const c = cur;
+  if (c.kind === 'group' && c.admin === me.id) option('➕ أضف من جهاتي', () => pickPeople('إضافة أعضاء', contacts().filter(p => !c.members.some(m => m.id === p.id)), false, async ids => { await post('/api/conversations/' + c.id + '/add', { ids }); await loadConvs(); toast('تمت الإضافة'); }));
+  option('🖼️ الوسائط والروابط', () => attempt(async () => {
+    const list = await api('/api/conversations/' + c.id + '/messages');
+    openViewer(el('h3', '', 'آخر الوسائط والروابط'), ...list.reverse().flatMap(m => {
+      if (String(m.body).startsWith('🔒1:')) return [];
+      if (m.kind === 'image' || m.kind === 'video') return [media(m.media_url, m.kind === 'video')];
+      return (String(m.body || '').match(/https?:\/\/\S+/g) || []).map(u => link(u));
+    }));
+  }));
+  option('📄 تصدير المحادثة', () => attempt(async () => {
+    const list = await api('/api/conversations/' + c.id + '/messages'), a = el('a');
+    const text = list.filter(m => m.kind === 'text' && !/^(🔒1:|⏳|🤫|📳|✍️|🎡|🧩)/.test(m.body)).map(m => new Date(m.created_at).toLocaleString('ar') + ' - ' + nameOf(m.sender_id) + ': ' + m.body).join('\n');
+    a.href = URL.createObjectURL(new Blob([text], { type: 'text/plain;charset=utf-8' })); a.download = 'athar-chat.txt'; document.body.append(a); a.click(); a.remove();
+  }));
+};
+
+/* تثبيت رسالة */
+const pinBar = el('div'); pinBar.id = 'pinBar'; pinBar.hidden = true; $('msgs').before(pinBar);
+function paintPin() {
+  const p = state.pin; pinBar.hidden = !p; if (!p) return; pinBar.textContent = '';
+  const t = el('button', '', '📌 ' + p.text), x = el('button', '', '✕'), c = cur.id;
+  t.onclick = () => { const n = [...$('msgs').querySelectorAll('.msg')].find(n => n.dataset.id === String(p.id)); n ? n.scrollIntoView({ block: 'center' }) : toast('الرسالة أقدم من المعروض'); };
+  x.onclick = () => attempt(async () => { await post('/api/conversations/' + c + '/pin', {}); loadState(); });
+  pinBar.append(t, x);
+}
+const cardsAndPin = paintCards;
+paintCards = () => { cardsAndPin(); paintPin(); };
+const menuPin = msgMenu;
+msgMenu = m => { menuPin(m); option('📌 تثبيت الرسالة', () => attempt(async () => { await post('/api/conversations/' + m.conv_id + '/pin', { msg: m.id }); closeModal(); loadState(); })); };
+$('btnBack').addEventListener('click', () => pinBar.hidden = true);
+
+/* مؤشر الكتابة داخل المحادثة */
+const typing = el('div'); typing.id = 'typing'; typing.hidden = true; $('msgs').after(typing);
+let typingOff;
+const bindTyping = bindExtra;
+bindExtra = s => { bindTyping(s); s.on('typing', ({ convId, name }) => { if (!cur || cur.id !== convId) return; typing.textContent = name + ' يكتب ●●●'; typing.hidden = false; clearTimeout(typingOff); typingOff = setTimeout(() => typing.hidden = true, 2500); }); };
+
+/* روابط قابلة للضغط، وفواصل الأيام */
+function link(u) { const a = el('a', 'lnk', u); a.href = u; a.target = '_blank'; a.rel = 'noopener noreferrer'; a.onclick = e => e.stopPropagation(); return a; }
+const decorateLinks = decorate;
+decorate = (m, b) => {
+  decorateLinks(m, b);
+  const day = new Date(m.created_at).toLocaleDateString('ar', { weekday: 'long', day: 'numeric', month: 'long' }), prev = [...$('msgs').querySelectorAll('.msg')].pop();
+  b.dataset.day = day; if (!prev || prev.dataset.day !== day) b.dataset.sep = day;
+  if (m.kind !== 'text' || !/https?:\/\//.test(m.body)) return;
+  const box = [...b.children].find(c => c.textContent === m.body); if (!box) return;
+  box.textContent = ''; box.append(...m.body.split(/(https?:\/\/\S+)/).map((part, i) => i % 2 ? link(part) : document.createTextNode(part)));
+};
+
+/* النزول للأسفل، والمسودات، وإرسال الموقع */
+const down = el('button', '', '⬇️'); down.id = 'down'; down.hidden = true; document.body.append(down);
+down.onclick = scrollDown;
+$('msgs').addEventListener('scroll', () => { const m = $('msgs'); down.hidden = !cur || m.scrollHeight - m.scrollTop - m.clientHeight < 400; });
+$('btnBack').addEventListener('click', () => down.hidden = true);
+txt.addEventListener('input', () => cur && localStorage.setItem('draft:' + cur.id, txt.value));
+const openDraft = loadMessages;
+let draftFor = null;
+loadMessages = () => {
+  if (cur && draftFor !== cur.id) { draftFor = cur.id; txt.value = localStorage.getItem('draft:' + cur.id) || ''; syncBtns(); }
+  return openDraft();
+};
+const sendDraft = send;
+send = p => { const id = cur && cur.id; return sendDraft(p).then(r => { if (r && r.ok && p.kind === 'text' && !p.convId && id) localStorage.removeItem('draft:' + id); return r; }); };
+const plusPlace = plus.onclick;
+plus.onclick = () => { plusPlace(); option('📍 إرسال موقعي', () => { if (!navigator.geolocation) return toast('جهازك لا يدعم الموقع'); closeModal(); const id = cur.id; navigator.geolocation.getCurrentPosition(g => cur && cur.id === id && send({ kind: 'text', body: '📍 موقعي: https://maps.google.com/?q=' + g.coords.latitude + ',' + g.coords.longitude }), () => toast('اسمح بالوصول إلى الموقع'), { enableHighAccuracy: true, timeout: 15000 }); }); };
+
+/* المكالمة: عداد المدة وإبقاء الشاشة مضاءة */
+const clock = el('div'); clock.id = 'callClock'; $('callView').prepend(clock);
+let lock = null, began = 0;
+setInterval(async () => {
+  if (!call) { began = 0; clock.textContent = ''; if (lock) { lock.release(); lock = null; } return; }
+  if (call.peers.size && !began) began = Date.now();
+  if (began) { const t = Math.floor((Date.now() - began) / 1000); clock.textContent = Math.floor(t / 60) + ':' + String(t % 60).padStart(2, '0'); }
+  if ((!lock || lock.released) && navigator.wakeLock && !document.hidden) try { lock = await navigator.wakeLock.request('screen'); } catch (e) {}
+}, 1000);
 
 /* ---------- تشغيل ---------- */
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});

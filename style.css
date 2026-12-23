@@ -196,3 +196,13 @@ canvas.ink{width:min(90vw,380px);height:min(90vw,380px);border:2px dashed #e0b25
 body.privacy #convs .conv>*,body.privacy #msgs .msg{filter:blur(7px)}
 body.privacy #convs .conv:active>*,body.privacy #msgs .msg:active{filter:none}
 #msgs .msg{font-size:calc(1em * var(--zoom,1))}
+
+#pinBar{display:flex;gap:8px;padding:8px 12px;background:#14382a;color:#fff;border-bottom:2px solid #d4af5a;flex:none}
+#pinBar[hidden],#typing[hidden],#down[hidden]{display:none}
+#pinBar button:first-child{flex:1;text-align:start;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#typing{padding:4px 14px;font-size:.85rem;opacity:.8;flex:none}
+#down{position:fixed;bottom:110px;left:12px;z-index:20;background:#1f8a5d;border-radius:50%;width:44px;height:44px}
+.msg[data-sep]{margin-top:34px;position:relative}
+.msg[data-sep]::before{content:attr(data-sep);position:absolute;top:-26px;left:0;right:0;text-align:center;font-size:.75rem;opacity:.7;white-space:nowrap}
+.lnk{color:#8fd3ff;text-decoration:underline;word-break:break-all}
+#callClock{text-align:center;color:#fff;padding:4px}

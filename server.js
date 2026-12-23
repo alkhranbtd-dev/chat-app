@@ -208,14 +208,21 @@ app.post('/api/conversations/dm', auth, async (req, res) => {
   res.json({ id: c.id });
 });
 
+const recentGroups = new Map();
 app.post('/api/conversations/group', auth, async (req, res) => {
   const name = String(req.body.name || '').trim().slice(0, 60);
   const emails = [...new Set((req.body.emails || []).map(e => String(e).trim().toLowerCase()).filter(e => EMAIL_RE.test(e)))];
   if (!name) return res.status(400).json({ error: 'اكتب اسم المجموعة' });
   const { data: found } = emails.length ? await sb.from('users').select('id,email').in('email', emails) : { data: [] };
   const ids = [...new Set([req.user.id, ...(found || []).map(u => u.id)])];
+  if (Array.isArray(req.body.ids)) for (const i of req.body.ids.slice(0, 100)) if (!ids.includes(i)) ids.push(i);
+  // منع تكرار المجموعة عند الضغط أكثر من مرة
+  const dupKey = req.user.id + '|' + name, old = recentGroups.get(dupKey);
+  if (old) return res.json({ id: await old, notFound: [] });
+  let done; recentGroups.set(dupKey, new Promise(r => done = r)); setTimeout(() => recentGroups.delete(dupKey), 20000);
   const { data: c, error } = await sb.from('conversations').insert({ kind: 'group', name, created_by: req.user.id }).select('id').single();
-  if (error) return res.status(500).json({ error: 'تعذّر إنشاء المجموعة' });
+  if (error) { recentGroups.delete(dupKey); done(null); return res.status(500).json({ error: 'تعذّر إنشاء المجموعة' }); }
+  done(c.id);
   await sb.from('members').insert(ids.map(user_id => ({ conv_id: c.id, user_id })));
   joinAndNotify(c.id, ids);
   const got = new Set((found || []).map(u => u.email));
@@ -361,7 +368,7 @@ app.get('/api/conversations/:id/state', auth, member, async (req, res) => {
   for (const r of await kvList(`seen:${id}:`)) seen[r.k.split(':')[2]] = r.v;
   const cards = {};
   for (const r of await kvList(`card:${id}:`)) cards[r.k.split(':')[2]] = r.v;
-  res.json({ cards, reactions, seen, muted: !!(await kvGet(`mute:${req.user.id}:${id}`)), call: callRooms.has(id) });
+  res.json({ pin: await kvGet('pin:' + id), cards, reactions, seen, muted: !!(await kvGet(`mute:${req.user.id}:${id}`)), call: callRooms.has(id) });
 });
 app.post('/api/conversations/:id/seen', auth, member, async (req, res) => {
   await kvSet(`seen:${req.params.id}:${req.user.id}`, new Date().toISOString()); changed(req.params.id); res.json({});
@@ -546,6 +553,30 @@ app.post('/api/conversations/:id/card', auth, member, async (req, res) => {
   const k = `card:${id}:${m.id}`, v = await kvGet(k) || {};
   v[key] = Array.isArray(val) ? val.slice(0, 40).map(Number) : !!val;
   const r = await kvSet(k, v); changed(id); saved(res, r);
+});
+
+// بحث بالاسم، وإضافة أعضاء بالاختيار، وتثبيت رسالة
+app.get('/api/users', auth, limit('find', 120), async (req, res) => {
+  const q = String(req.query.q || '').trim().slice(0, 40).replace(/[\\%_]/g, '\\$&');
+  if (q.length < 3) return res.json([]);
+  const { data } = await sb.from('users').select('id,name').ilike('name', '%' + q + '%').neq('id', req.user.id).not('email', 'like', '%@deleted.invalid').limit(15);
+  res.json(data || []);
+});
+app.post('/api/conversations/:id/add', auth, member, async (req, res) => {
+  const c = await group(req, res); if (!c) return;
+  if (c.created_by !== req.user.id) return res.status(403).json({ error: 'للمشرف فقط' });
+  const ids = (Array.isArray(req.body.ids) ? req.body.ids : []).slice(0, 100);
+  const { error } = await sb.from('members').upsert(ids.map(user_id => ({ conv_id: c.id, user_id })));
+  if (error) return res.status(500).json({ error: 'تعذّرت الإضافة' });
+  joinAndNotify(c.id, ids); io.to('conv:' + c.id).emit('conv:changed', { id: c.id }); res.json({ ok: true });
+});
+app.post('/api/conversations/:id/pin', auth, member, async (req, res) => {
+  const id = req.params.id, k = 'pin:' + id;
+  if (!req.body.msg) { const r = await kvDel(k); changed(id); return saved(res, r); }
+  const { data: m } = await sb.from('messages').select('id,body,kind').eq('id', req.body.msg).eq('conv_id', id).maybeSingle();
+  if (!m) return res.status(404).json({ error: 'الرسالة غير موجودة' });
+  const r = await kvSet(k, { id: m.id, text: m.kind === 'text' && !/^(🔒1:|⏳|🤫)/.test(m.body) ? m.body.slice(0, 100) : 'رسالة مثبتة' });
+  changed(id); saved(res, r);
 });
 
 /* ---------- رفع الملفات ---------- */
