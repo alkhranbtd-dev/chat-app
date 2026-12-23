@@ -121,14 +121,30 @@ async function openConv(id) {
   await loadMessages();
 }
 $('btnBack').onclick = () => { $('app').classList.remove('in-chat'); cur = null; $('chatBox').hidden = true; $('noChat').hidden = false; renderConvs(); };
+const history_ = new Map();
+let shown = null;
+function cached(id) {
+  if (history_.has(id)) return history_.get(id);
+  try { return JSON.parse(localStorage.getItem('m:' + id)); } catch (e) { return null; }
+}
+function draw(id, list) {
+  $('msgs').textContent = ''; seen = new Set();
+  list.forEach(addMsg); scrollDown(); if (list.length === 60) olderButton(id, list[0].created_at);
+}
 async function loadMessages() {
-  const id = cur.id;
+  const id = cur.id, old = cached(id);
+  if (shown !== id) {
+    // امسح المحادثة السابقة فورًا حتى لا تظهر عند شخص آخر
+    shown = id; replyTo = ''; $('msgs').textContent = ''; seen = new Set();
+    if (old) draw(id, old); else $('msgs').append(el('div', 'mem', 'جارٍ التحميل…'));
+  }
   try {
     const list = await api('/api/conversations/' + id + '/messages');
     if (!cur || cur.id !== id) return;
-    $('msgs').textContent = ''; seen = new Set();
-    list.forEach(addMsg); scrollDown(); markSeen(); if (list.length === 60) olderButton(id, list[0].created_at);
-  } catch (e) { toast(e.message); }
+    history_.set(id, list);
+    try { localStorage.setItem('m:' + id, JSON.stringify(list.slice(-30).filter(m => !String(m.body).startsWith('🔒1:')))); } catch (e) {}
+    draw(id, list); markSeen();
+  } catch (e) { if (cur && cur.id === id) toast(e.message); }
 }
 function olderButton(id, before) {
   const btn = el('button', 'opt', 'رسائل أقدم');
@@ -167,6 +183,7 @@ function addMsg(m) {
       option('خيارات الرسالة', () => msgMenu({ ...m }));
     });
   }
+  decorate(m, b);
   b.dataset.id = m.id; b.dataset.at = m.created_at;
   $('msgs').append(b);
 }
@@ -486,9 +503,9 @@ document.querySelector('#listView .me').onclick = () => openModal(b => {
 });
 
 async function shrink(f) {
-  if (!/^image\/(jpeg|png|webp)$/.test(f.type) || f.size < 700000) return f;
+  if (!/^image\/(jpeg|png|webp)$/.test(f.type) || f.size < 250000) return f;
   try {
-    const img = await createImageBitmap(f), k = Math.min(1, 1600 / Math.max(img.width, img.height)), cv = el('canvas');
+    const img = await createImageBitmap(f), k = Math.min(1, 1280 / Math.max(img.width, img.height)), cv = el('canvas');
     cv.width = img.width * k; cv.height = img.height * k; cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
     return await new Promise(res => cv.toBlob(x => res(x || f), 'image/jpeg', .8));
   } catch (e) { return f; }
@@ -569,7 +586,7 @@ document.querySelector('#listView .me').onclick = () => {
 };
 const baseLogout = logout;
 logout = () => {
-  if (window.caches) caches.delete('athar');
+  if (window.caches) { caches.delete('athar'); caches.delete('athar-img'); }
   if ('serviceWorker' in navigator) navigator.serviceWorker.ready.then(r => r.pushManager && r.pushManager.getSubscription()).then(s => s && s.unsubscribe()).catch(() => {});
   baseLogout();
 };
@@ -750,7 +767,8 @@ const trap = () => { if (!history.state) history.pushState({ a: 1 }, ''); };
 document.addEventListener('click', trap, true);
 document.addEventListener('touchend', trap, true);
 addEventListener('popstate', () => {
-  if (!$('modal').hidden) closeModal();
+  if (viewer) closeViewer();
+  else if (!$('modal').hidden) closeModal();
   else if (call && !$('callView').hidden) minimize();
   else if (cur) $('btnBack').click();
   history.pushState({ a: 1 }, '');
@@ -907,6 +925,190 @@ $('chatTitle').onclick = () => {
     });
   }));
 };
+
+/* عارض ملء الشاشة */
+let viewer = null;
+function closeViewer() { if (viewer) { viewer.remove(); viewer = null; } }
+function openViewer(...nodes) {
+  closeViewer(); viewer = el('div', 'viewer');
+  const x = el('button', 'x', '✕'); x.onclick = closeViewer; viewer.append(x, ...nodes); document.body.append(viewer);
+}
+async function download(url) {
+  try {
+    const blob = await (await fetch(url)).blob(), a = el('a');
+    a.href = URL.createObjectURL(blob); a.download = url.split('/').pop(); document.body.append(a); a.click(); a.remove();
+  } catch (e) { toast('تعذّر التنزيل'); }
+}
+const saveBtn = url => { const d = el('button', 'opt', '⬇️ تنزيل'); d.onclick = () => download(url); return d; };
+
+/* النجمة */
+const stars = () => { try { return JSON.parse(localStorage.getItem('stars')) || []; } catch (e) { return []; } };
+const setStars = l => localStorage.setItem('stars', JSON.stringify(l.slice(0, 200)));
+const menuStar = msgMenu;
+msgMenu = m => {
+  if (String(m.body).startsWith('🔒1:')) {
+    return openModal(() => { if (m.sender_id === me.id) option('🗑️ حذف للجميع', () => attempt(async () => { await api('/api/messages/' + m.id, { method: 'DELETE' }); closeModal(); })); });
+  }
+  menuStar(m);
+  const has = stars().some(s => s.id === m.id);
+  option(has ? '☆ إزالة النجمة' : '⭐ تمييز بنجمة', () => {
+    setStars(has ? stars().filter(s => s.id !== m.id) : [{ id: m.id, who: nameOf(m.sender_id), text: m.body, url: m.media_url, at: m.created_at }, ...stars()]); closeModal();
+  });
+  option('☑️ تحديد عدة رسائل', () => { closeModal(); startSelect(m.id); });
+};
+
+/* تحديد وحذف عدة رسائل */
+const picked = new Set();
+const selBar = el('div'); selBar.id = 'selBar'; selBar.hidden = true; document.body.append(selBar);
+const delSel = el('button', '', ''), noSel = el('button', '', 'إلغاء'); selBar.append(delSel, noSel);
+let selecting = false;
+function paintSel() {
+  $('msgs').querySelectorAll('.msg').forEach(b => b.classList.toggle('picked', picked.has(b.dataset.id)));
+  delSel.textContent = '🗑️ حذف (' + picked.size + ')';
+}
+function startSelect(id) { selecting = true; picked.clear(); picked.add(String(id)); selBar.hidden = false; paintSel(); }
+function endSelect() { selecting = false; picked.clear(); selBar.hidden = true; paintSel(); }
+noSel.onclick = endSelect;
+delSel.onclick = () => confirm('حذف الرسائل المحددة للجميع؟') && attempt(async () => {
+  for (const id of picked) await api('/api/messages/' + id, { method: 'DELETE' });
+  endSelect();
+});
+$('msgs').addEventListener('click', e => {
+  if (!selecting) return;
+  e.stopPropagation(); e.preventDefault();
+  const b = e.target.closest('.msg'); if (!b || !b.classList.contains('me')) return toast('تحذف رسائلك فقط');
+  picked.has(b.dataset.id) ? picked.delete(b.dataset.id) : picked.add(b.dataset.id); paintSel();
+}, true);
+$('btnBack').addEventListener('click', endSelect);
+
+/* شكل كل رسالة */
+function decorate(m, b) {
+  b.addEventListener('contextmenu', e => { e.preventDefault(); if (m.sender_id === me.id) startSelect(m.id); else msgMenu(m); });
+  const dots = el('button', 'dots', '⋮'); dots.onclick = e => { e.stopPropagation(); msgMenu(m); };
+  if (String(m.body).startsWith('🔒1:')) {
+    [...b.children].forEach(c => { if (!c.classList.contains('tm') && !c.classList.contains('who')) c.remove(); });
+    const open = el('button', 'opt', m.sender_id === me.id ? '👁️ أُرسلت لمرة واحدة' : '👁️ اضغط للعرض مرة واحدة');
+    open.onclick = e => {
+      e.stopPropagation(); if (m.sender_id === me.id) return;
+      attempt(async () => {
+        await post('/api/messages/' + m.id + '/opened'); open.remove();
+        if (m.kind === 'text') return openViewer(el('div', 'status-text', m.body.slice(3)));
+        const x = el(m.kind === 'image' ? 'img' : m.kind, 'view'); x.src = m.media_url; if (m.kind !== 'image') { x.controls = true; x.autoplay = true; }
+        openViewer(x);
+      });
+    };
+    b.prepend(open); b.append(dots); return;
+  }
+  const img = b.querySelector(':scope > img');
+  if (img && m.body !== 'sticker') img.onclick = () => { if (!selecting) openViewer(media(m.media_url), saveBtn(m.media_url)); };
+  if (m.kind === 'video') { const full = el('button', 'dots', '⛶'); full.onclick = e => { e.stopPropagation(); openViewer(media(m.media_url, true), saveBtn(m.media_url)); }; b.append(full); }
+  const a = b.querySelector('audio');
+  if (a) {
+    const sp = el('button', 'dots', '1×');
+    sp.onclick = e => { e.stopPropagation(); const r = a.playbackRate === 1 ? 1.5 : a.playbackRate === 1.5 ? 2 : 1; a.playbackRate = a.defaultPlaybackRate = r; sp.textContent = r + '×'; };
+    b.append(sp);
+  }
+  b.append(dots);
+}
+
+/* الإرسال لمرة واحدة */
+let once = false;
+const onceBtn = el('button', '', '①'); onceBtn.title = 'لمرة واحدة'; $('btnAttach').before(onceBtn);
+function setOnce(v) { once = v; onceBtn.classList.toggle('on', v); }
+onceBtn.onclick = () => { if (!cur || cur.kind !== 'dm') return toast('لمرة واحدة في المحادثات الثنائية فقط'); setOnce(!once); toast(once ? 'رسالتك القادمة تُعرض مرة واحدة' : 'إرسال عادي'); };
+const sendPlain = send;
+send = p => {
+  if (!once || p.convId || cur.kind !== 'dm' || p.body === 'sticker' || p.kind === 'file') return sendPlain(p);
+  setOnce(false); return sendPlain({ ...p, body: '🔒1:' + (p.kind === 'text' ? p.body : '') });
+};
+$('btnBack').addEventListener('click', () => setOnce(false));
+
+/* دوائر الحالات */
+const ringsBar = el('div'); ringsBar.id = 'rings'; $('convs').before(ringsBar);
+const seenAt = uid => +localStorage.getItem('sv:' + uid) || 0;
+let statuses = [];
+function circle(label, photo, cls, fn) {
+  const d = el('button', 'ring ' + cls), av = avatar({ name: label, photo });
+  d.append(av, el('small', '', label)); d.onclick = fn; ringsBar.append(d);
+}
+function paintRings() {
+  const groups = new Map();
+  [...statuses].reverse().forEach(s => (groups.get(s.uid) || groups.set(s.uid, []).get(s.uid)).push(s));
+  const url = uid => mediaBase && mediaBase + 'avatars/' + uid;
+  ringsBar.textContent = '';
+  circle('أضف حالة', url(me.id), 'add', () => openModal(() => {
+    option('✍️ حالة نصية', () => attempt(async () => { await addStatus(false); loadRings(); }));
+    option('📷 صورة أو فيديو', () => attempt(async () => { await addStatus(true); loadRings(); }));
+  }));
+  [...groups].forEach(([uid, list]) => circle(uid === me.id ? 'حالتي' : list[0].name, url(uid), list[list.length - 1].at > seenAt(uid) ? 'new' : 'old', () => {
+    const i = list.findIndex(s => s.at > seenAt(uid)); play(list, i < 0 ? 0 : i);
+  }));
+}
+function play(list, i) {
+  const s = list[i]; if (!s) { closeViewer(); return paintRings(); }
+  const mine = s.uid === me.id, nodes = [el('h3', '', s.name + ' · ' + hm(s.at))];
+  if (s.url) nodes.push(media(s.url, s.video));
+  if (s.text) nodes.push(el('div', 'status-text', s.text));
+  const btn = (label, fn) => { const x = el('button', 'opt', label); x.onclick = fn; nodes.push(x); return x; };
+  btn(i + 1 < list.length ? 'التالي ◀' : 'إغلاق', () => play(list, i + 1));
+  if (mine) {
+    const views = el('div', 'mem', '👁️ …'); nodes.push(views);
+    api('/api/statuses/' + s.at + '/views').then(v => views.textContent = '👁️ ' + v.length + ' ' + v.join('، ')).catch(() => views.remove());
+    btn('🗑️ حذف', () => attempt(async () => { await api('/api/statuses/' + s.at, { method: 'DELETE' }); closeViewer(); loadRings(); }));
+  } else {
+    post('/api/statuses/view', { uid: s.uid, at: s.at }).catch(() => {});
+    if (s.at > seenAt(s.uid)) localStorage.setItem('sv:' + s.uid, s.at);
+    btn('↩️ رد', () => {
+      const c = convs.find(x => x.kind === 'dm' && x.members.some(m => m.id === s.uid)); if (!c) return toast('ابدأ محادثة معه أولًا');
+      const t = prompt('ردّك'); if (t) { sendPlain({ convId: c.id, kind: 'text', body: '↩️ على حالتك «' + (s.text || 'صورة أو فيديو').slice(0, 40) + '»\n' + t }); toast('أُرسل الرد'); }
+    });
+  }
+  openViewer(...nodes); paintRings();
+}
+async function loadRings() {
+  if (!me || !token) return;
+  try { await myPhoto(); statuses = await api('/api/statuses'); paintRings(); } catch (e) {}
+}
+statusBtn.hidden = true; statusBtn.style.display = 'none';
+setTimeout(loadRings, 1500); setInterval(() => { if (!document.hidden) loadRings(); }, 30000);
+
+/* تثبيت المحادثات وأرشفتها (ضغط مطوّل) */
+const ids = key => { try { return JSON.parse(localStorage.getItem(key)) || []; } catch (e) { return []; } };
+const flipId = (key, id) => localStorage.setItem(key, JSON.stringify(ids(key).includes(id) ? ids(key).filter(x => x !== id) : [...ids(key), id]));
+let showArchive = false;
+const renderPlain = renderConvs;
+renderConvs = () => {
+  renderPlain();
+  const box = $('convs'), rows = [...box.children], pins = ids('pins'), arch = ids('arch');
+  if (rows.length !== convs.length) return;
+  convs.forEach((c, i) => {
+    rows[i].oncontextmenu = e => {
+      e.preventDefault();
+      openModal(() => {
+        option(pins.includes(c.id) ? 'إلغاء التثبيت' : '📌 تثبيت', () => { flipId('pins', c.id); closeModal(); renderConvs(); });
+        option(arch.includes(c.id) ? 'إلغاء الأرشفة' : '🗄️ أرشفة', () => { flipId('arch', c.id); closeModal(); renderConvs(); });
+      });
+    };
+    rows[i].hidden = arch.includes(c.id) !== showArchive;
+    if (pins.includes(c.id)) rows[i].classList.add('pinned');
+  });
+  [...rows].reverse().forEach((r, i) => { if (r.classList.contains('pinned')) box.prepend(r); });
+  if (arch.length) { const t = el('button', 'opt', showArchive ? '⬅️ رجوع للمحادثات' : '🗄️ المؤرشفة (' + arch.length + ')'); t.onclick = () => { showArchive = !showArchive; renderConvs(); }; box.append(t); }
+};
+const gearMenu = gear.onclick;
+gear.onclick = () => {
+  gearMenu();
+  option('⭐ الرسائل المميزة', () => openModal(b => {
+    b.append(el('h3', '', stars().length ? 'المميزة' : 'لا توجد رسائل مميزة'));
+    stars().forEach(s => option(s.who + ': ' + (s.text || 'وسائط'), () => { if (s.url) openViewer(el('div', 'status-text', s.who), saveBtn(s.url)); else openViewer(el('div', 'status-text', s.text)); closeModal(); }));
+  }));
+};
+
+// تقليل اللاج: دمج طلبات تحديث حالة المحادثة
+const stateNow = loadState; let stateTimer = 0;
+loadState = () => { clearTimeout(stateTimer); stateTimer = setTimeout(stateNow, 300); };
+const logoutClean = logout;
+logout = () => { history_.clear(); shown = null; Object.keys(localStorage).filter(k => k.startsWith('m:')).forEach(k => localStorage.removeItem(k)); logoutClean(); };
 
 /* ---------- تشغيل ---------- */
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});

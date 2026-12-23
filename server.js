@@ -518,6 +518,18 @@ app.post('/api/conversations/:id/ttl', auth, member, async (req, res) => {
   saved(res, sec ? await kvSet(k, { sec, since: new Date().toISOString() }) : await kvDel(k));
 });
 
+// رسالة لمرة واحدة: تُحذف عند فتح المستلم لها
+app.post('/api/messages/:id/opened', auth, async (req, res) => {
+  const { data: m } = await sb.from('messages').select('id,conv_id,sender_id,body,media_url').eq('id', req.params.id).maybeSingle();
+  if (!m || m.sender_id === req.user.id || !String(m.body).startsWith('🔒1:') || !(await isMember(req.user.id, m.conv_id))) return res.status(403).json({ error: 'فُتحت من قبل أو غير مسموح' });
+  const { data: gone, error } = await sb.from('messages').delete().eq('id', m.id).select('id');
+  if (error || !gone.length) return res.status(410).json({ error: 'فُتحت من قبل' });
+  const file = String(m.media_url || '').split('/public/media/')[1];
+  if (file && file.startsWith(m.sender_id + '/')) setTimeout(() => sb.storage.from('media').remove([file]), 10 * 60e3);
+  setTimeout(() => io.to('conv:' + m.conv_id).emit('message:changed', { conv_id: m.conv_id }), 500);
+  res.json({ ok: true });
+});
+
 /* ---------- رفع الملفات ---------- */
 app.post('/api/upload', limit('up', 60), auth, express.raw({ type: () => true, limit: '30mb' }), async (req, res) => {
   if (!Buffer.isBuffer(req.body) || !req.body.length) return res.status(400).json({ error: 'ملف فارغ' });
@@ -578,7 +590,7 @@ io.on('connection', socket => {
       if (error) throw error;
       io.to('conv:' + p.convId).emit('message:new', data);
       if (ack) ack({ ok: true });
-      notify(p.convId, uid, socket.user.name, row.body === 'sticker' ? '🌟 ملصق' : row.kind === 'text' ? row.body : ({ image: '🖼️ صورة', video: '🎞️ فيديو', audio: '🎤 رسالة صوتية', file: '📎 ملف' }[row.kind] || 'رسالة جديدة')).catch(console.error);
+      notify(p.convId, uid, socket.user.name, String(row.body).startsWith('🔒1:') ? '👁️ لمرة واحدة' : row.body === 'sticker' ? '🌟 ملصق' : row.kind === 'text' ? row.body : ({ image: '🖼️ صورة', video: '🎞️ فيديو', audio: '🎤 رسالة صوتية', file: '📎 ملف' }[row.kind] || 'رسالة جديدة')).catch(console.error);
     } catch (e) { if (ack) ack({ ok: false }); }
   });
 
