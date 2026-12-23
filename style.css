@@ -168,3 +168,8 @@ button.primary{background:linear-gradient(135deg,var(--acc),var(--g2));box-shado
 .msg.locked::after{content:attr(data-wm) "  ·  " attr(data-wm);position:absolute;inset:0;display:flex;align-items:center;justify-content:center;opacity:.12;transform:rotate(-18deg);pointer-events:none}
 .card{display:flex;flex-direction:column;gap:6px;min-width:220px}
 .card .opt{margin:0;padding:8px}
+.picks{display:flex;gap:6px;overflow-x:auto;width:100%;flex:none}
+.picks button{flex:none;padding:6px 14px;border:1px solid #777;border-radius:18px;color:#fff}
+.picks button.on{background:#1f8a5d;border-color:#d4af5a}
+.viewer{justify-content:safe center}
+.viewer>.view{max-height:48dvh;flex:none}

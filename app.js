@@ -1174,24 +1174,55 @@ msgMenu = m => {
   menuSpecial(m);
   if (m.kind === 'text' && !body.startsWith('🔒1:')) option('🎨 تحويل إلى بطاقة', () => { closeModal(); attempt(() => designCard(body)); });
 };
-async function designCard(text) {
-  await document.fonts.load('64px Amiri').catch(() => {});
+const FONTS = [['أميري', 'Amiri'], ['رقعة', 'Aref Ruqaa'], ['كوفي', 'Reem Kufi'], ['نستعليق', 'Noto Nastaliq Urdu'], ['شهرزاد', 'Scheherazade New'], ['لطيف', 'Lateef'], ['القاهرة', 'Cairo'], ['مرح', 'Marhey']];
+const THEMES = [['زمردي', '#14603f', '#06241a', '#f7ecd0', '#d4af5a'], ['ليلي', '#1b2a52', '#070b1c', '#f2f4ff', '#c9b47a'], ['ورقي', '#fbf5e6', '#efe3c4', '#3b2a18', '#9a6b2f'], ['وردي', '#fdeef0', '#f5d5dc', '#5a2033', '#b8647a'], ['عنابي', '#6d1730', '#2a0611', '#fbe9d3', '#e0b36a'], ['أبيض', '#ffffff', '#ffffff', '#1d1d1f', '#8a8a8e'], ['غروب', '#f39a63', '#5b2a6e', '#fff8ee', '#ffe0a3'], ['أسود', '#161616', '#000000', '#f3f3f3', '#d4af5a']];
+const STYLES = ['إطار مزدوج', 'نجوم الأركان', 'محراب', 'شبكة هندسية', 'بسيط'];
+const fontCss = el('link'); fontCss.rel = 'stylesheet';
+fontCss.href = 'https://fonts.googleapis.com/css2?' + FONTS.map(f => 'family=' + f[1].replace(/ /g, '+')).join('&') + '&display=swap';
+document.head.append(fontCss);
+
+function star(x, cx, cy, r) {
+  x.beginPath();
+  for (let i = 0; i <= 16; i++) { const a = i * Math.PI / 8, q = i % 2 ? r * .7 : r; x.lineTo(cx + q * Math.cos(a), cy + q * Math.sin(a)); }
+  x.stroke();
+}
+function ornament(x, style, color) {
+  x.strokeStyle = x.fillStyle = color; x.lineWidth = 4;
+  if (style === 0) { x.strokeRect(50, 50, 980, 1250); x.lineWidth = 2; x.strokeRect(70, 70, 940, 1210); [[70, 70], [1010, 70], [70, 1280], [1010, 1280]].forEach(([a, b]) => { x.save(); x.translate(a, b); x.rotate(Math.PI / 4); x.fillRect(-14, -14, 28, 28); x.restore(); }); }
+  if (style === 1) { [[120, 120], [960, 120], [120, 1230], [960, 1230]].forEach(([a, b]) => { star(x, a, b, 70); star(x, a, b, 38); }); x.lineWidth = 2; [[210, 120, 870, 120], [210, 1230, 870, 1230], [120, 210, 120, 1140], [960, 210, 960, 1140]].forEach(([a, b, c, d]) => { x.beginPath(); x.moveTo(a, b); x.lineTo(c, d); x.stroke(); }); }
+  if (style === 2) [0, 22].forEach(o => { x.beginPath(); x.moveTo(80 + o, 1280 - o); x.lineTo(80 + o, 430); x.quadraticCurveTo(90 + o, 180 + o, 540, 60 + o * 1.5); x.quadraticCurveTo(990 - o, 180 + o, 1000 - o, 430); x.lineTo(1000 - o, 1280 - o); x.closePath(); x.stroke(); });
+  if (style === 3) { x.lineWidth = 2; x.globalAlpha = .18; for (let a = 0; a <= 1080; a += 135) for (let b = 0; b <= 1350; b += 135) star(x, a, b, 66); x.globalAlpha = 1; }
+  if (style === 4) { x.fillRect(440, 130, 200, 4); x.fillRect(440, 1216, 200, 4); }
+  if (style !== 4) { star(x, 540, 1185, 26); [480, 600].forEach(a => { x.beginPath(); x.arc(a, 1185, 6, 0, 7); x.fill(); }); }
+}
+async function drawCard(text, o) {
+  const font = FONTS[o.font][1], [, top, bottom, ink, accent] = THEMES[o.theme];
+  await document.fonts.load('64px "' + font + '"', text).catch(() => {});
   const cv = el('canvas'); cv.width = 1080; cv.height = 1350; const x = cv.getContext('2d');
-  const g = x.createLinearGradient(0, 0, 0, 1350); g.addColorStop(0, '#14603f'); g.addColorStop(1, '#06241a'); x.fillStyle = g; x.fillRect(0, 0, 1080, 1350);
-  x.strokeStyle = '#d4af5a'; x.lineWidth = 6; x.strokeRect(50, 50, 980, 1250); x.lineWidth = 2; x.strokeRect(68, 68, 944, 1214);
-  x.fillStyle = '#f7ecd0'; x.textAlign = 'center'; x.direction = 'rtl';
-  let size = 72, lines;
+  const g = x.createLinearGradient(0, 0, 0, 1350); g.addColorStop(0, top); g.addColorStop(1, bottom); x.fillStyle = g; x.fillRect(0, 0, 1080, 1350);
+  ornament(x, o.style, accent);
+  x.fillStyle = ink; x.textAlign = 'center'; x.textBaseline = 'middle'; x.direction = 'rtl';
+  const tall = font.includes('Nastaliq') ? 2.6 : 1.85;
+  let size = 84, lines;
   do {
-    x.font = size + 'px Amiri, serif'; lines = [];
-    text.slice(0, 700).split('\n').forEach(par => { let l = ''; par.split(' ').forEach(w => { if (l && x.measureText(l + ' ' + w).width > 860) { lines.push(l); l = w; } else l = l ? l + ' ' + w : w; }); lines.push(l); });
+    x.font = size + 'px "' + font + '", serif'; lines = [];
+    text.slice(0, 700).split('\n').forEach(par => { let l = ''; par.split(' ').forEach(w => { if (l && x.measureText(l + ' ' + w).width > 800) { lines.push(l); l = w; } else l = l ? l + ' ' + w : w; }); lines.push(l); });
     size -= 4;
-  } while (lines.length * size * 1.9 > 1100 && size > 28);
-  const h = size * 1.9; lines.forEach((l, i) => x.fillText(l, 540, 675 - (lines.length - 1) * h / 2 + i * h, 900));
-  const blob = await new Promise(r => cv.toBlob(r, 'image/jpeg', .9)), local = URL.createObjectURL(blob);
+  } while (lines.length * size * tall > 800 && size > 26);
+  const h = size * tall; lines.forEach((l, i) => x.fillText(l, 540, 690 - (lines.length - 1) * h / 2 + i * h, 840));
+  return new Promise(r => cv.toBlob(r, 'image/jpeg', .9));
+}
+async function designCard(text, o = { font: 0, theme: 0, style: 0 }) {
+  const blob = await drawCard(text, o), local = URL.createObjectURL(blob);
   const preview = el('img', 'view'); preview.src = local;
+  const row = (list, key) => {
+    const d = el('div', 'picks');
+    list.forEach((name, i) => { const b = el('button', o[key] === i ? 'on' : '', name); b.onclick = () => attempt(() => designCard(text, { ...o, [key]: i })); d.append(b); });
+    return d;
+  };
   const go = el('button', 'opt', '📤 إرسال'); go.onclick = () => attempt(async () => { closeViewer(); const url = await upload(blob); if (url) await send({ kind: 'image', mediaUrl: url }); });
-  const save = el('a', 'opt', '⬇️ تنزيل للمشاركة'); save.href = local; save.download = 'athar-card.jpg';
-  openViewer(preview, go, save);
+  const save = el('a', 'opt', '⬇️ تنزيل'); save.href = local; save.download = 'athar-card.jpg';
+  openViewer(preview, row(FONTS.map(f => f[0]), 'font'), row(THEMES.map(t => t[0]), 'theme'), row(STYLES, 'style'), go, save);
 }
 function newCard(t) {
   const title = prompt('العنوان'); if (!title) return;
