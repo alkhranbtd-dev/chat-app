@@ -177,3 +177,4 @@ button.primary{background:linear-gradient(135deg,var(--acc),var(--g2));box-shado
 .viewer>*{flex-shrink:0}
 .viewer>.view{max-height:45vh;max-width:min(100%,460px)}
 .picks{max-width:620px;-webkit-overflow-scrolling:touch}
+.viewer>canvas.view{width:auto;height:42vh;max-width:100%}

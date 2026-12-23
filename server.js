@@ -54,7 +54,7 @@ app.use(express.json({ limit: '1mb' }));
 const FILES = {
   '/': 'index.html', '/app.js': 'app.js', '/style.css': 'style.css',
   '/manifest.json': 'manifest.json', '/sw.js': 'sw.js',
-  '/ringtone.mp3': 'ringtone.mp3', '/ringtone2.mp3': 'ringtone2.mp3', '/ringtone3.mp3': 'ringtone3.mp3', '/ringtone4.mp3': 'ringtone4.mp3', '/ringtone5.mp3': 'ringtone5.mp3', '/icon-192.png': 'icon-192.png', '/icon-512.png': 'icon-512.png'
+  '/ringtone.mp3': 'ringtone.mp3', '/ringtone2.mp3': 'ringtone2.mp3', '/ringtone3.mp3': 'ringtone3.mp3', '/ringtone4.mp3': 'ringtone4.mp3', '/ringtone5.mp3': 'ringtone5.mp3', '/card1.jpg': 'card1.jpg', '/card2.jpg': 'card2.jpg', '/card3.jpg': 'card3.jpg', '/card4.jpg': 'card4.jpg', '/card5.jpg': 'card5.jpg', '/card6.jpg': 'card6.jpg', '/icon-192.png': 'icon-192.png', '/icon-512.png': 'icon-512.png'
 };
 for (const [route, file] of Object.entries(FILES)) {
   app.get(route, (req, res) => res.sendFile(path.join(__dirname, file)));

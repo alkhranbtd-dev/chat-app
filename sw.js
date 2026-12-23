@@ -13,7 +13,7 @@ self.addEventListener('fetch', e => {
   }
   if (e.request.method !== 'GET' || u.origin !== location.origin || u.pathname.startsWith('/socket.io/socket') === false && u.pathname.startsWith('/socket.io')) return;
   // ملفات التطبيق تُعرض فورًا من النسخة المحفوظة وتتحدث في الخلفية
-  if (/^\/($|index\.html|app\.js|style\.css|manifest\.json|icon-|socket\.io\/socket)/.test(u.pathname)) {
+  if (/^\/($|index\.html|app\.js|style\.css|manifest\.json|icon-|card\d|socket\.io\/socket)/.test(u.pathname)) {
     const fresh = fetch(e.request).then(r => { if (r.ok) { const copy = r.clone(); caches.open('athar').then(c => c.put(e.request, copy)); } return r; });
     e.waitUntil(fresh.catch(() => {}));
     return e.respondWith(caches.match(e.request).then(hit => hit || fresh));
