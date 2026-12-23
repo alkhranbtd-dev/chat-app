@@ -53,7 +53,8 @@ async function start() {
   if (saved && saved.me && !socket) {
     me = saved.me; convs = saved.convs || [];
     $('meName').textContent = me.name; $('meAv').textContent = initial(me.name);
-    $('splash').hidden = true; $('app').hidden = false; renderConvs();
+    $('app').hidden = false; renderConvs();
+    setTimeout(() => $('splash').hidden = true, 900);
     try { mediaBase = localStorage.getItem('media') || ''; statuses = (JSON.parse(localStorage.getItem('st')) || []).filter(s => Date.now() - s.at < 864e5); paintRings(); } catch (e) {}
   }
   const slow = setTimeout(() => { $('splashMsg').textContent = 'الخادم يستيقظ… قد يستغرق دقيقة'; }, 4000);
@@ -1125,7 +1126,7 @@ const sendMarks = send;
 send = p => { if (p.kind === 'audio' && !p.body && !p.convId && marks.length) { p = { ...p, body: '🔖' + marks.join(',') }; marks = []; } return sendMarks(p); };
 
 /* رسائل محمية وبطاقات */
-const special = body => String(body).startsWith('🧩') ? '🧩 بطاقة' : String(body).startsWith('🛡️') ? '🛡️ رسالة محمية' : String(body).startsWith('🔒1:') ? '👁️ لمرة واحدة' : null;
+const special = body => String(body).startsWith('📳') ? '📳 نبضة' : String(body).startsWith('✍️') ? '✍️ رسالة بخط اليد' : String(body).startsWith('🤫') ? '🤫 همسة' : String(body).startsWith('🎡') ? '🎡 عجلة القرار' : String(body).startsWith('⏳') ? '⏳ كبسولة زمن' : String(body).startsWith('🧩') ? '🧩 بطاقة' : String(body).startsWith('🛡️') ? '🛡️ رسالة محمية' : String(body).startsWith('🔒1:') ? '👁️ لمرة واحدة' : null;
 const renderMask = renderConvs;
 renderConvs = () => { convs.forEach(c => { const t = c.last && special(c.last.body); if (t) c.last = { ...c.last, body: t }; }); renderMask(); };
 const decoratePlain = decorate;
@@ -1268,6 +1269,132 @@ plus.onclick = () => openModal(() => {
   option('🎨 بطاقة من نص أو شعر', () => { const t = prompt('اكتب النص'); if (t) { closeModal(); attempt(() => designCard(t)); } });
   ['كل عام وأنتم بخير، أعاده الله عليكم باليمن والبركات', 'مبارك لكم، وأتمّ الله فرحتكم على خير', 'تقبّل الله منا ومنكم صالح الأعمال'].forEach(t => option('💌 ' + t.split('،')[0], () => { closeModal(); attempt(() => designCard(t)); }));
 });
+
+/* كبسولة الزمن */
+const decorateCap = decorate;
+decorate = (m, b) => {
+  decorateCap(m, b);
+  const x = String(m.body || '').match(/^⏳(\d+)\|/); if (!x || m.kind !== 'text') return;
+  const at = +x[1], box = [...b.children].find(c => c.textContent === m.body); if (!box) return;
+  box.className = 'capsule';
+  let timer = 0;
+  const tick = () => {
+    if (timer && !box.isConnected) return clearInterval(timer);
+    const left = Math.ceil((at - Date.now()) / 1000);
+    if (left <= 0) {
+      clearInterval(timer);
+      const text = m.body.slice(x[0].length);
+      if (text) { box.textContent = '💌 ' + text; return; }
+      box.textContent = '🎁 حان الموعد، اضغط لفتح الكبسولة';
+      box.onclick = e => { e.stopPropagation(); history_.delete(cur.id); shown = null; loadMessages(); };
+      return;
+    }
+    const d = Math.floor(left / 86400), h = Math.floor(left / 3600) % 24, min = Math.floor(left / 60) % 60;
+    box.textContent = '⏳ كبسولة مختومة · تُفتح بعد ' + (d ? d + ' يوم و' : '') + h + ':' + String(min).padStart(2, '0') + ':' + String(left % 60).padStart(2, '0');
+  };
+  tick(); if (at > Date.now()) timer = setInterval(tick, 1000);
+};
+const menuCap = msgMenu;
+msgMenu = m => {
+  if (!String(m.body).startsWith('⏳')) return menuCap(m);
+  openModal(() => { if (m.sender_id === me.id) option('🗑️ حذف الكبسولة', () => attempt(async () => { await api('/api/messages/' + m.id, { method: 'DELETE' }); closeModal(); })); });
+};
+function newCapsule() {
+  openModal(b => {
+    b.append(el('h3', '', '⏳ كبسولة الزمن'));
+    const text = el('textarea'); text.placeholder = 'رسالتك التي ستبقى مختومة';
+    const when = el('input'); when.type = 'datetime-local';
+    b.append(text, el('div', 'mem', 'متى تُفتح؟'), when);
+    option('🔒 اختم وأرسل', () => {
+      const at = new Date(when.value).getTime();
+      if (!text.value.trim() || !(at > Date.now())) return toast('اكتب الرسالة واختر موعدًا قادمًا');
+      closeModal(); sendMarks({ kind: 'text', body: '⏳' + at + '|' + text.value.trim() });
+    });
+  });
+}
+const plusBefore = plus.onclick;
+plus.onclick = () => { plusBefore(); option('⏳ كبسولة الزمن', newCapsule); };
+
+/* نبضة الإيقاع، الخط الحي، الهمسة، عجلة القرار */
+const MAGIC = ['📳', '✍️', '🤫', '🎡'];
+const sendMagic = body => { closeModal(); closeViewer(); sendMarks({ kind: 'text', body }); };
+const pts = s => (s.match(/.{4}/g) || []).map(p => [parseInt(p.slice(0, 2), 36), parseInt(p.slice(2), 36)]);
+function replay(cv, strokes) {
+  const x = cv.getContext('2d'), all = strokes.flatMap((s, n) => pts(s).map((p, i) => [p, i, n]));
+  x.clearRect(0, 0, 300, 300); x.strokeStyle = '#e0b252'; x.lineWidth = 4; x.lineCap = x.lineJoin = 'round';
+  let k = 0, last;
+  clearInterval(cv.timer);
+  cv.timer = setInterval(() => {
+    const item = all[k++]; if (!item) return clearInterval(cv.timer);
+    const [p, i] = item; x.beginPath(); x.moveTo(...(i ? last : p)); x.lineTo(p[0] + .1, p[1]); x.stroke(); last = p;
+  }, 16);
+}
+const decorateMagic = decorate;
+decorate = (m, b) => {
+  decorateMagic(m, b);
+  const body = String(m.body || ''), kind = MAGIC.find(k => body.startsWith(k));
+  if (!kind || m.kind !== 'text') return;
+  const box = [...b.children].find(c => c.textContent === body); if (!box) return;
+  const data = body.slice(kind.length); box.textContent = ''; box.className = 'magic';
+  const button = (label, fn) => { const x = el('button', 'opt', label); x.onclick = e => { e.stopPropagation(); fn(x); }; box.append(x); return x; };
+  if (kind === '📳') {
+    const beat = data.split(',').map(n => Math.min(2000, +n || 0)).slice(0, 60);
+    button('💓 اضغط لتشعر بالنبضة', x => {
+      if (navigator.vibrate) navigator.vibrate(beat);
+      let t = 0; beat.forEach((ms, i) => { if (i % 2 === 0) { setTimeout(() => x.classList.add('beat'), t); setTimeout(() => x.classList.remove('beat'), t + ms); } t += ms; });
+    });
+  }
+  if (kind === '✍️') { const cv = el('canvas'); cv.width = cv.height = 300; box.append(cv); const s = data.split(';'); replay(cv, s); button('🔁 أعد الكتابة', () => replay(cv, s)); }
+  if (kind === '🤫') {
+    const t = el('div', 'whisper', data); box.append(t, el('small', '', 'اضغط مطولًا على الزر لتقرأ'));
+    const hold = button('🤫 اكشف', () => {}); const hide = () => t.classList.remove('show');
+    hold.onpointerdown = () => t.classList.add('show'); hold.onpointerup = hold.onpointerleave = hold.onpointercancel = hide; hold.oncontextmenu = e => { e.preventDefault(); e.stopPropagation(); };
+  }
+  if (kind === '🎡') {
+    const list = data.split('|'), win = [...String(m.id)].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7) % list.length;
+    const out = el('div', 'wheel', '🎡 ' + list.join(' · ')); box.append(out);
+    button('أدِر العجلة', x => {
+      let i = 0; x.disabled = true;
+      const spin = () => { out.textContent = list[i % list.length]; if (i >= list.length * 3 && i % list.length === win) { out.textContent = '🎉 ' + list[win]; x.disabled = false; return; } i++; setTimeout(spin, 60 + i * 6); };
+      spin();
+    });
+  }
+};
+const menuMagic = msgMenu;
+msgMenu = m => {
+  if (!MAGIC.some(k => String(m.body).startsWith(k))) return menuMagic(m);
+  openModal(() => { if (m.sender_id === me.id) option('🗑️ حذف للجميع', () => attempt(async () => { await api('/api/messages/' + m.id, { method: 'DELETE' }); closeModal(); })); });
+};
+function newBeat() {
+  const beat = []; let down = 0, up = 0;
+  const pad = el('button', 'pad', '💓'), info = el('div', '', 'اطرق على القلب بإيقاعك');
+  pad.onpointerdown = () => { const now = Date.now(); if (up) beat.push(Math.min(2000, now - up)); down = now; pad.classList.add('beat'); if (navigator.vibrate) navigator.vibrate(60); };
+  pad.onpointerup = pad.onpointercancel = () => { if (!down) return; up = Date.now(); beat.push(Math.min(2000, up - down)); down = 0; pad.classList.remove('beat'); };
+  pad.oncontextmenu = e => e.preventDefault();
+  const go = el('button', 'opt', '📤 إرسال النبضة'); go.onclick = () => beat.length ? sendMagic('📳' + beat.slice(0, 59).join(',')) : toast('اطرق على القلب أولًا');
+  openViewer(info, pad, go);
+}
+function newInk() {
+  const cv = el('canvas', 'ink'); cv.width = cv.height = 300;
+  const x = cv.getContext('2d'); x.strokeStyle = '#e0b252'; x.lineWidth = 4; x.lineCap = 'round';
+  const strokes = []; let line = null, last, total = 0;
+  const at = e => { const r = cv.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top].map(v => Math.max(0, Math.min(299, Math.round(v * 300 / r.width)))); };
+  const add = p => { if (total >= 800) return toast('امتلأت الصفحة'); line.push(p.map(v => v.toString(36).padStart(2, '0')).join('')); total++; x.beginPath(); x.moveTo(...(last || p)); x.lineTo(p[0] + .1, p[1]); x.stroke(); last = p; };
+  cv.onpointerdown = e => { cv.setPointerCapture(e.pointerId); line = []; strokes.push(line); last = null; add(at(e)); };
+  cv.onpointermove = e => { if (!line) return; const p = at(e); if (Math.hypot(p[0] - last[0], p[1] - last[1]) >= 4) add(p); };
+  cv.onpointerup = cv.onpointercancel = () => line = null;
+  const go = el('button', 'opt', '📤 إرسال'); go.onclick = () => total ? sendMagic('✍️' + strokes.map(s => s.join('')).join(';')) : toast('اكتب أولًا');
+  const clear = el('button', 'opt', '🧽 مسح'); clear.onclick = newInk;
+  openViewer(el('div', '', 'اكتب أو ارسم بإصبعك'), cv, go, clear);
+}
+const plusMagic = plus.onclick;
+plus.onclick = () => {
+  plusMagic();
+  option('💓 نبضة الإيقاع', newBeat);
+  option('✍️ الخط الحي', newInk);
+  option('🤫 همسة مخفية', () => { const t = prompt('اكتب همستك'); if (t) sendMagic('🤫' + t); });
+  option('🎡 عجلة القرار', () => { const t = prompt('الخيارات، مثل: برجر، شاورما، بيتزا'); if (!t) return; const l = t.split(/[،,\n]/).map(s => s.trim().replace(/\|/g, '')).filter(Boolean).slice(0, 12); l.length > 1 ? sendMagic('🎡' + l.join('|')) : toast('اكتب خيارين على الأقل'); });
+};
 
 /* ---------- تشغيل ---------- */
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});

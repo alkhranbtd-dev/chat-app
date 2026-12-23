@@ -178,3 +178,13 @@ button.primary{background:linear-gradient(135deg,var(--acc),var(--g2));box-shado
 .viewer>.view{max-height:45vh;max-width:min(100%,460px)}
 .picks{max-width:620px;-webkit-overflow-scrolling:touch}
 .viewer>canvas.view{width:auto;height:42vh;max-width:100%}
+.capsule{border:2px dashed #e0b252;border-radius:14px;padding:12px;text-align:center}
+
+.magic{display:flex;flex-direction:column;gap:6px;align-items:center;min-width:200px}
+.magic canvas{width:220px;height:220px}
+.whisper{filter:blur(9px);user-select:none;-webkit-user-select:none;transition:filter .2s}
+.whisper.show{filter:none}
+.beat{transform:scale(1.18);transition:transform .08s}
+.pad{font-size:110px;touch-action:none;user-select:none;-webkit-user-select:none}
+canvas.ink{width:min(90vw,380px);height:min(90vw,380px);border:2px dashed #e0b252;border-radius:16px;touch-action:none}
+.wheel{font-size:1.2rem;text-align:center}

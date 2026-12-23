@@ -46,6 +46,11 @@ async function blocked(convId, uid) {
   return !!data && !!(await kvGet(`block:${data.user_id}:${uid}`) || await kvGet(`block:${uid}:${data.user_id}`));
 }
 
+const seal = m => {
+  const x = m && String(m.body).match(/^⏳(\d+)\|/);
+  return x && +x[1] > Date.now() ? { ...m, body: x[0] } : m;
+};
+
 const app = express();
 const server = http.createServer(app);
 const io = new Server(server, { maxHttpBufferSize: 1e6 });
@@ -172,6 +177,7 @@ async function convList(uid) {
     if (!x || (out[i].last && new Date(out[i].last.created_at) > new Date(x.at))) continue;
     if (x.hidden) out.splice(i, 1); else out[i].last = null;
   }
+  out.forEach(x => { x.last = seal(x.last); });
   out.sort((a, b) => new Date((b.last || b).created_at) - new Date((a.last || a).created_at));
   return out;
 }
@@ -341,7 +347,7 @@ app.get('/api/conversations/:id/messages', auth, async (req, res) => {
   const gone = await kvGet(`cleared:${req.user.id}:${req.params.id}`);
   if (gone) q = q.gt('created_at', gone.at);
   const { data } = await q;
-  res.json((data || []).reverse());
+  res.json((data || []).reverse().map(seal));
 });
 
 /* ---------- إضافات ---------- */
@@ -600,9 +606,9 @@ io.on('connection', socket => {
       }
       const { data, error } = await sb.from('messages').insert(row).select().single();
       if (error) throw error;
-      io.to('conv:' + p.convId).emit('message:new', data);
+      io.to('conv:' + p.convId).emit('message:new', seal(data));
       if (ack) ack({ ok: true });
-      notify(p.convId, uid, socket.user.name, String(row.body).startsWith('🧩') ? '🧩 بطاقة' : String(row.body).startsWith('🛡️') ? '🛡️ رسالة محمية' : String(row.body).startsWith('🔒1:') ? '👁️ لمرة واحدة' : row.body === 'sticker' ? '🌟 ملصق' : row.kind === 'text' ? row.body : ({ image: '🖼️ صورة', video: '🎞️ فيديو', audio: '🎤 رسالة صوتية', file: '📎 ملف' }[row.kind] || 'رسالة جديدة')).catch(console.error);
+      notify(p.convId, uid, socket.user.name, String(row.body).startsWith('📳') ? '📳 نبضة' : String(row.body).startsWith('✍️') ? '✍️ رسالة بخط اليد' : String(row.body).startsWith('🤫') ? '🤫 همسة' : String(row.body).startsWith('🎡') ? '🎡 عجلة القرار' : String(row.body).startsWith('⏳') ? '⏳ كبسولة زمن' : String(row.body).startsWith('🧩') ? '🧩 بطاقة' : String(row.body).startsWith('🛡️') ? '🛡️ رسالة محمية' : String(row.body).startsWith('🔒1:') ? '👁️ لمرة واحدة' : row.body === 'sticker' ? '🌟 ملصق' : row.kind === 'text' ? row.body : ({ image: '🖼️ صورة', video: '🎞️ فيديو', audio: '🎤 رسالة صوتية', file: '📎 ملف' }[row.kind] || 'رسالة جديدة')).catch(console.error);
     } catch (e) { if (ack) ack({ ok: false }); }
   });
 
