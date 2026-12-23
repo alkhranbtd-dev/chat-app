@@ -1482,11 +1482,14 @@ play = (list, i) => {
 };
 
 /* ===== الرسائل: قراءة بصوت، وذكّرني ===== */
+if (window.speechSynthesis) speechSynthesis.getVoices(); // تجهيز قائمة الأصوات
 const menuTen = msgMenu;
 msgMenu = m => {
   menuTen(m);
   if (m.kind !== 'text' || /^(🔒1:|⏳|🤫|📳|✍️|🎡|🧩|🛡️)/.test(m.body)) return;
-  option('🔊 اقرأها لي', () => { if (!window.speechSynthesis) return toast('جهازك لا يدعم القراءة'); speechSynthesis.cancel(); const u = new SpeechSynthesisUtterance(m.body); u.lang = 'ar'; speechSynthesis.speak(u); closeModal(); });
+  option('🔊 اقرأها لي', () => { if (!window.speechSynthesis) return toast('جهازك لا يدعم القراءة'); speechSynthesis.cancel(); const u = new SpeechSynthesisUtterance(m.body), voices = speechSynthesis.getVoices(), arabic = voices.find(v => /^ar/i.test(v.lang));
+    if (voices.length && !arabic) return toast('لا يوجد صوت عربي في هاتفك، ثبّته من إعدادات «تحويل النص إلى كلام»', 9000);
+    u.lang = arabic ? arabic.lang : 'ar-SA'; if (arabic) u.voice = arabic; speechSynthesis.speak(u); closeModal(); });
   option('⏰ ذكّرني بها', () => openModal(b => {
     b.append(el('h3', '', 'ذكّرني بعد'));
     [['ساعة', 1], ['3 ساعات', 3], ['يوم', 24]].forEach(([name, h]) => option(name, () => { write('rem', [...read('rem', []), { at: Date.now() + h * 36e5, text: m.body.slice(0, 200) }]); closeModal(); toast('سأذكّرك عندما يكون التطبيق مفتوحًا'); }));
