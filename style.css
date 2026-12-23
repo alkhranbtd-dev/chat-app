@@ -206,3 +206,7 @@ body.privacy #convs .conv:active>*,body.privacy #msgs .msg:active{filter:none}
 .msg[data-sep]::before{content:attr(data-sep);position:absolute;top:-26px;left:0;right:0;text-align:center;font-size:.75rem;opacity:.7;white-space:nowrap}
 .lnk{color:#8fd3ff;text-decoration:underline;word-break:break-all}
 #callClock{text-align:center;color:#fff;padding:4px}
+.viewer.lock{z-index:100;background:#06241a}
+.viewer.lock input{max-width:320px;text-align:center}
+canvas.draw{touch-action:none;max-width:100%;max-height:55vh;width:auto;height:auto}
+.viewer>canvas.view.draw{height:auto}

@@ -1620,6 +1620,106 @@ setInterval(async () => {
   if ((!lock || lock.released) && navigator.wakeLock && !document.hidden) try { lock = await navigator.wakeLock.request('screen'); } catch (e) {}
 }, 1000);
 
+/* ===== قفل التطبيق برمز ===== */
+const hashPin = async p => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode('athar:' + p)))].map(x => x.toString(16).padStart(2, '0')).join('');
+let lockScreen = null, hiddenAt = 0;
+function lockApp() {
+  if (lockScreen || !localStorage.getItem('pinlock') || !token) return;
+  lockScreen = el('div', 'viewer lock');
+  const i = el('input'); i.type = 'password'; i.inputMode = 'numeric'; i.placeholder = 'رمز القفل';
+  const open = el('button', 'opt', '🔓 فتح'), forgot = el('button', 'opt', 'نسيت الرمز (تسجيل الخروج)');
+  const unlock = () => { lockScreen.remove(); lockScreen = null; };
+  open.onclick = async () => (await hashPin(i.value)) === localStorage.getItem('pinlock') ? unlock() : (i.value = '', toast('رمز خاطئ'));
+  forgot.onclick = () => { if (confirm('سيتم تسجيل الخروج. متأكد؟')) { localStorage.removeItem('pinlock'); unlock(); logout(); } };
+  lockScreen.append(el('h3', '', '🔒 أثر مقفل'), i, open, forgot); document.body.append(lockScreen);
+}
+document.addEventListener('visibilitychange', () => { if (document.hidden) hiddenAt = Date.now(); else if (hiddenAt && Date.now() - hiddenAt > 30000 && !call) lockApp(); });
+setTimeout(lockApp, 0);
+async function setLock() {
+  if (localStorage.getItem('pinlock')) { const old = prompt('الرمز الحالي لإلغاء القفل'); if (old && await hashPin(old) === localStorage.getItem('pinlock')) { localStorage.removeItem('pinlock'); toast('أُلغي القفل'); } else if (old) toast('رمز خاطئ'); return; }
+  const p = prompt('اختر رمزًا من 4 أرقام أو أكثر'); if (!p) return;
+  if (p.length < 4 || prompt('أعد كتابة الرمز') !== p) return toast('الرمز قصير أو غير متطابق');
+  localStorage.setItem('pinlock', await hashPin(p)); toast('فُعّل القفل');
+}
+
+/* ===== ردود سريعة ===== */
+function quickReplies() {
+  const list = read('quick', ['السلام عليكم', 'أنا في الطريق', 'سأتصل بك لاحقًا', 'جزاك الله خيرًا']);
+  openModal(b => {
+    b.append(el('h3', '', '⚡ ردود سريعة'));
+    list.forEach(t => option(t, () => { txt.value = t; syncBtns(); closeModal(); }));
+    option('➕ أضف ردًا', () => { const t = prompt('الرد الجديد'); if (t) { write('quick', [...list, t]); quickReplies(); } });
+    option('🗑️ احذف آخر رد', () => { write('quick', list.slice(0, -1)); quickReplies(); });
+  });
+}
+
+/* ===== رسالة لعدة أشخاص دفعة واحدة ===== */
+function broadcast() {
+  pickPeople('إرسال إلى عدة محادثات', convs.map(c => ({ id: c.id, name: c.name })), false, async ids => {
+    const t = prompt('اكتب الرسالة'); if (!t) return;
+    let done = 0; for (const id of ids) { const r = await sendPlain({ convId: id, kind: 'text', body: t }); if (r && r.ok) done++; }
+    toast('أُرسلت إلى ' + done + ' من ' + ids.length);
+  });
+}
+
+/* ===== رسالة مجدولة ===== */
+function schedule() {
+  const conv = cur.id, pending = read('later', []).filter(x => x.conv === conv);
+  openModal(b => {
+    b.append(el('h3', '', '🕰️ أرسل لاحقًا'), el('div', 'mem', 'تُرسل والتطبيق مفتوح'));
+    const t = el('textarea'), w = el('input'); t.placeholder = 'الرسالة'; w.type = 'datetime-local'; b.append(t, w);
+    option('جدولة', () => { const at = new Date(w.value).getTime(); if (!t.value.trim() || !(at > Date.now())) return toast('اكتب الرسالة واختر وقتًا قادمًا'); write('later', [...read('later', []), { at, conv, body: t.value.trim() }]); closeModal(); toast('جُدولت'); });
+    pending.forEach(p => option('✕ ' + new Date(p.at).toLocaleString('ar') + ' · ' + p.body.slice(0, 30), () => { write('later', read('later', []).filter(x => x.at !== p.at)); closeModal(); }));
+  });
+}
+let sendingLater = false;
+setInterval(async () => {
+  if (sendingLater || !socket || !socket.connected || !me) return;
+  const due = read('later', []).find(x => x.at <= Date.now()); if (!due) return;
+  sendingLater = true;
+  const r = await sendPlain({ convId: due.conv, kind: 'text', body: due.body });
+  if (r && r.ok) { write('later', read('later', []).filter(x => x.at !== due.at)); toast('أُرسلت رسالتك المجدولة'); }
+  sendingLater = false;
+}, 15000);
+
+/* ===== الرسم والكتابة على صورة قبل إرسالها ===== */
+async function paintOnPhoto() {
+  const [f] = await pickFile('image/*'); if (!f) return;
+  const img = await createImageBitmap(f), k = Math.min(1, 1000 / Math.max(img.width, img.height)), cv = el('canvas', 'view draw');
+  cv.width = img.width * k; cv.height = img.height * k; const x = cv.getContext('2d'); x.drawImage(img, 0, 0, cv.width, cv.height);
+  let color = '#e5484d', last = null;
+  const at = e => { const r = cv.getBoundingClientRect(); return [(e.clientX - r.left) * cv.width / r.width, (e.clientY - r.top) * cv.height / r.height]; };
+  cv.onpointerdown = e => { cv.setPointerCapture(e.pointerId); last = at(e); };
+  cv.onpointermove = e => { if (!last) return; const p = at(e); x.strokeStyle = color; x.lineWidth = cv.width / 120; x.lineCap = 'round'; x.beginPath(); x.moveTo(...last); x.lineTo(...p); x.stroke(); last = p; };
+  cv.onpointerup = cv.onpointercancel = () => last = null;
+  const row = el('div', 'picks');
+  ['#e5484d', '#f5c542', '#30a46c', '#3b82f6', '#ffffff', '#000000'].forEach(c => { const b = el('button', '', '●'); b.style.color = c; b.onclick = () => color = c; row.append(b); });
+  const words = el('button', 'opt', '🔤 أضف كتابة'); words.onclick = () => { const t = prompt('النص'); if (!t) return; const size = cv.width / 14; x.font = 'bold ' + size + 'px sans-serif'; x.textAlign = 'center'; x.direction = 'rtl'; x.lineWidth = size / 6; x.strokeStyle = '#000'; x.fillStyle = color; x.strokeText(t, cv.width / 2, cv.height - size, cv.width - 20); x.fillText(t, cv.width / 2, cv.height - size, cv.width - 20); };
+  const go = el('button', 'opt', '📤 إرسال'); const conv = cur.id;
+  go.onclick = () => attempt(async () => { const blob = await (await fetch(cv.toDataURL('image/jpeg', .85))).blob(); closeViewer(); const url = await upload(blob); if (url) await send({ convId: conv, kind: 'image', mediaUrl: url }); });
+  openViewer(cv, row, words, go);
+}
+
+/* ===== الوضع الهادئ، وقراءة الكل ===== */
+const dingLoud = ding;
+ding = () => { if (localStorage.getItem('quiet') !== '1') dingLoud(); };
+
+const plusSeven = plus.onclick;
+plus.onclick = () => {
+  plusSeven();
+  option('⚡ ردود سريعة', quickReplies);
+  option('🕰️ أرسل لاحقًا', schedule);
+  option('🖌️ ارسم على صورة', () => attempt(paintOnPhoto));
+};
+const gearSeven = gear.onclick;
+gear.onclick = () => {
+  gearSeven();
+  option(localStorage.getItem('pinlock') ? '🔓 إلغاء قفل التطبيق' : '🔒 قفل التطبيق برمز', () => { closeModal(); attempt(setLock); });
+  option('📣 رسالة لعدة أشخاص', broadcast);
+  option(localStorage.getItem('quiet') === '1' ? '🔔 تشغيل أصوات الرسائل' : '🌙 الوضع الهادئ', () => { localStorage.setItem('quiet', localStorage.getItem('quiet') === '1' ? '0' : '1'); closeModal(); toast('تم'); });
+  option('✅ تعليم الكل كمقروء', () => { convs.forEach(c => { if (c.last) localStorage.setItem('r' + c.id, c.last.created_at); delete unread[c.id]; }); closeModal(); renderConvs(); });
+};
+
 /* ---------- تشغيل ---------- */
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
 let deferredInstall = null;
