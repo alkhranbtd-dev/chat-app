@@ -188,3 +188,11 @@ button.primary{background:linear-gradient(135deg,var(--acc),var(--g2));box-shado
 .pad{font-size:110px;touch-action:none;user-select:none;-webkit-user-select:none}
 canvas.ink{width:min(90vw,380px);height:min(90vw,380px);border:2px dashed #e0b252;border-radius:16px;touch-action:none}
 .wheel{font-size:1.2rem;text-align:center}
+
+#hello{padding:8px 12px;font-size:.9rem;opacity:.85;flex:none}
+#chips{padding:0 8px 8px;width:auto}
+#chips button{color:inherit}
+#chips button.on{color:#fff}
+body.privacy #convs .conv>*,body.privacy #msgs .msg{filter:blur(7px)}
+body.privacy #convs .conv:active>*,body.privacy #msgs .msg:active{filter:none}
+#msgs .msg{font-size:calc(1em * var(--zoom,1))}

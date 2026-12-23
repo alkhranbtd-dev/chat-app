@@ -1249,7 +1249,8 @@ function designCard(text) {
   const toBlob = async () => (await fetch(cv.toDataURL('image/jpeg', .9))).blob();
   const go = el('button', 'opt', '📤 إرسال'); go.onclick = () => attempt(async () => { const blob = await toBlob(); closeViewer(); const url = await upload(blob); if (url) await send({ kind: 'image', mediaUrl: url }); });
   const save = el('button', 'opt', '⬇️ تنزيل'); save.onclick = () => { const a = el('a'); a.href = cv.toDataURL('image/jpeg', .9); a.download = 'athar-card.jpg'; document.body.append(a); a.click(); a.remove(); };
-  openViewer(cv, row(STYLES, 'style'), row(FONTS.map(f => f[0]), 'font'), row(THEMES.map(t => t[0]), 'theme'), go, save, el('small', '', 'إصدار البطاقات 3'));
+  const story = el('button', 'opt', '⭕ انشرها حالة'); story.onclick = () => attempt(async () => { const blob = await toBlob(); closeViewer(); const url = await upload(blob); if (url) { await post('/api/statuses', { url }); toast('نُشرت حالتك'); loadRings(); } });
+  openViewer(cv, story, row(STYLES, 'style'), row(FONTS.map(f => f[0]), 'font'), row(THEMES.map(t => t[0]), 'theme'), go, save, el('small', '', 'إصدار البطاقات 3'));
   render();
 }
 function newCard(t) {
@@ -1394,6 +1395,115 @@ plus.onclick = () => {
   option('✍️ الخط الحي', newInk);
   option('🤫 همسة مخفية', () => { const t = prompt('اكتب همستك'); if (t) sendMagic('🤫' + t); });
   option('🎡 عجلة القرار', () => { const t = prompt('الخيارات، مثل: برجر، شاورما، بيتزا'); if (!t) return; const l = t.split(/[،,\n]/).map(s => s.trim().replace(/\|/g, '')).filter(Boolean).slice(0, 12); l.length > 1 ? sendMagic('🎡' + l.join('|')) : toast('اكتب خيارين على الأقل'); });
+};
+
+/* ===== الشاشة الرئيسية: تحية وتاريخ، تصفية، ستار الخصوصية، مهامي ===== */
+const read = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) || d; } catch (e) { return d; } };
+const write = (k, v) => localStorage.setItem(k, JSON.stringify(v));
+const hello = el('div'); hello.id = 'hello'; const chips = el('div', 'picks'); chips.id = 'chips'; ringsBar.before(hello); ringsBar.after(chips);
+function greet() {
+  const d = new Date(), part = d.getHours() < 12 ? 'صباح الخير' : 'مساء الخير';
+  let hijri = ''; try { hijri = new Intl.DateTimeFormat('ar-SA-u-ca-islamic-umalqura', { weekday: 'long', day: 'numeric', month: 'long' }).format(d); } catch (e) {}
+  hello.textContent = part + (me ? ' يا ' + me.name.split(' ')[0] : '') + ' · ' + hijri;
+}
+setTimeout(greet, 200); setInterval(greet, 60000);
+let filter = 'all';
+const unreadConv = c => unread[c.id] || (c.last && c.last.sender_id !== me.id && c.last.created_at > (localStorage.getItem('r' + c.id) || ''));
+const renderFilter = renderConvs;
+renderConvs = () => {
+  const all = convs;
+  if (filter === 'unread') convs = all.filter(unreadConv);
+  if (filter === 'group') convs = all.filter(c => c.kind === 'group');
+  try { renderFilter(); } finally { convs = all; }
+};
+[['الكل', 'all'], ['غير المقروءة', 'unread'], ['المجموعات', 'group']].forEach(([name, key]) => {
+  const x = el('button', key === 'all' ? 'on' : '', name);
+  x.onclick = () => { filter = key; [...chips.children].forEach(c => c.classList.toggle('on', c === x)); renderConvs(); };
+  chips.append(x);
+});
+const veil = el('button', '', '🙈 خصوصية'); veil.onclick = () => veil.classList.toggle('on', document.body.classList.toggle('privacy')); chips.append(veil);
+function tasks() {
+  const list = read('tasks', []), save = l => { write('tasks', l); tasks(); };
+  openModal(b => {
+    b.append(el('h3', '', '✅ مهامي'));
+    list.forEach((t, i) => { const x = option((t.done ? '✅ ' : '⬜ ') + t.text, () => save(list.map((y, j) => j === i ? { ...y, done: !y.done } : y))); if (t.done) x.style.textDecoration = 'line-through'; });
+    const input = el('input'); input.placeholder = 'مهمة جديدة'; b.append(input);
+    option('➕ أضف', () => input.value.trim() && save([...list, { text: input.value.trim() }]));
+    option('🧹 احذف المنجزة', () => save(list.filter(t => !t.done)));
+  });
+}
+const todo = el('button', '', '✅ مهامي'); todo.onclick = tasks; chips.append(todo);
+
+/* ===== صورة الحساب: إطار مزخرف، وبطاقة تعريف ===== */
+const circlePhoto = (x, img, cx, cy, r) => { x.save(); x.beginPath(); x.arc(cx, cy, r, 0, 7); x.clip(); cover(x, img, img.width, img.height, 2 * r, 2 * r); x.restore(); };
+async function framePhoto() {
+  const [f] = await pickFile('image/*'); if (!f) return;
+  const img = await createImageBitmap(f), cv = el('canvas', 'view'); cv.width = cv.height = 512;
+  const x = cv.getContext('2d');
+  const paint = colors => {
+    x.clearRect(0, 0, 512, 512); cover(x, img, img.width, img.height, 512, 512);
+    const g = x.createLinearGradient(0, 0, 512, 512); colors.forEach((c, i) => g.addColorStop(i / (colors.length - 1), c));
+    x.strokeStyle = g; x.lineWidth = 30; x.beginPath(); x.arc(256, 256, 241, 0, 7); x.stroke();
+    x.lineWidth = 4; x.beginPath(); x.arc(256, 256, 214, 0, 7); x.stroke();
+  };
+  const row = el('div', 'picks');
+  [['ذهبي', '#8a6a1f', '#ffe9a8', '#b8892c'], ['زمردي', '#0b4d33', '#4fd39b'], ['وردي', '#c4567a', '#ffd1dc'], ['قوس قزح', '#e5484d', '#f5a524', '#30a46c', '#3b82f6', '#8e4ec6']].forEach(([name, ...c]) => { const b = el('button', '', name); b.onclick = () => paint(c); row.append(b); });
+  paint(['#8a6a1f', '#ffe9a8', '#b8892c']);
+  const go = el('button', 'opt', '✔ اجعلها صورتي'); go.onclick = () => attempt(async () => {
+    const blob = await (await fetch(cv.toDataURL('image/jpeg', .9))).blob();
+    await api('/api/me/photo', { method: 'POST', headers: { 'Content-Type': blob.type }, body: blob }); closeViewer(); toast('تغيّرت صورتك'); paintMine();
+  });
+  openViewer(cv, row, go);
+}
+async function myCard() {
+  await designCard(me.name + '\nراسلني على أثر\n' + (me.email || '') + '\n' + location.host);
+}
+const accountTen = document.querySelector('#listView .me').onclick;
+document.querySelector('#listView .me').onclick = () => {
+  accountTen();
+  option('💍 إطار لصورتي', () => attempt(framePhoto));
+  option('🪪 بطاقة تعريفي للمشاركة', () => { closeModal(); attempt(myCard); });
+};
+
+/* ===== القصص: تفاعل سريع وحفظ ===== */
+const playPlain = play;
+play = (list, i) => {
+  playPlain(list, i);
+  const s = list[i]; if (!s || !viewer) return;
+  if (s.url) viewer.append(saveBtn(s.url));
+  if (s.uid === me.id) return;
+  const row = el('div', 'picks');
+  ['❤️', '👏', '😂', '😮', '🤲', '🔥'].forEach(emoji => {
+    const b = el('button', '', emoji);
+    b.onclick = () => { const c = convs.find(y => y.kind === 'dm' && y.members.some(m => m.id === s.uid)); if (!c) return toast('ابدأ محادثة معه أولًا'); sendPlain({ convId: c.id, kind: 'text', body: emoji + ' على حالتك' }); toast('أُرسل ' + emoji); };
+    row.append(b);
+  });
+  viewer.append(row);
+};
+
+/* ===== الرسائل: قراءة بصوت، وذكّرني ===== */
+const menuTen = msgMenu;
+msgMenu = m => {
+  menuTen(m);
+  if (m.kind !== 'text' || /^(🔒1:|⏳|🤫|📳|✍️|🎡|🧩|🛡️)/.test(m.body)) return;
+  option('🔊 اقرأها لي', () => { if (!window.speechSynthesis) return toast('جهازك لا يدعم القراءة'); speechSynthesis.cancel(); const u = new SpeechSynthesisUtterance(m.body); u.lang = 'ar'; speechSynthesis.speak(u); closeModal(); });
+  option('⏰ ذكّرني بها', () => openModal(b => {
+    b.append(el('h3', '', 'ذكّرني بعد'));
+    [['ساعة', 1], ['3 ساعات', 3], ['يوم', 24]].forEach(([name, h]) => option(name, () => { write('rem', [...read('rem', []), { at: Date.now() + h * 36e5, text: m.body.slice(0, 200) }]); closeModal(); toast('سأذكّرك عندما يكون التطبيق مفتوحًا'); }));
+  }));
+};
+setInterval(() => {
+  const list = read('rem', []), due = list.find(r => r.at <= Date.now());
+  if (!due || !me || call || viewer) return;
+  write('rem', list.filter(r => r !== due)); ding(); openViewer(el('h3', '', '⏰ تذكير'), el('div', 'status-text', due.text));
+}, 20000);
+
+/* ===== حجم الخط ===== */
+const zoom = () => document.body.style.setProperty('--zoom', localStorage.getItem('zoom') || 1); zoom();
+const gearTen = gear.onclick;
+gear.onclick = () => {
+  gearTen();
+  option('🔠 حجم خط الرسائل', () => openModal(() => [['صغير', .85], ['عادي', 1], ['كبير', 1.25], ['كبير جدًا', 1.5]].forEach(([name, z]) => option(name, () => { localStorage.setItem('zoom', z); zoom(); closeModal(); }))));
 };
 
 /* ---------- تشغيل ---------- */
