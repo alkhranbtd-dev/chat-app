@@ -173,3 +173,7 @@ button.primary{background:linear-gradient(135deg,var(--acc),var(--g2));box-shado
 .picks button.on{background:#1f8a5d;border-color:#d4af5a}
 .viewer{justify-content:safe center}
 .viewer>.view{max-height:48dvh;flex:none}
+.viewer button,.viewer a.opt{cursor:pointer;touch-action:manipulation}
+.viewer>*{flex-shrink:0}
+.viewer>.view{max-height:45vh;max-width:min(100%,460px)}
+.picks{max-width:620px;-webkit-overflow-scrolling:touch}

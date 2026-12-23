@@ -1176,7 +1176,7 @@ msgMenu = m => {
 };
 const FONTS = [['أميري', 'Amiri'], ['رقعة', 'Aref Ruqaa'], ['كوفي', 'Reem Kufi'], ['نستعليق', 'Noto Nastaliq Urdu'], ['شهرزاد', 'Scheherazade New'], ['لطيف', 'Lateef'], ['القاهرة', 'Cairo'], ['مرح', 'Marhey']];
 const THEMES = [['زمردي', '#14603f', '#06241a', '#f7ecd0', '#d4af5a'], ['ليلي', '#1b2a52', '#070b1c', '#f2f4ff', '#c9b47a'], ['ورقي', '#fbf5e6', '#efe3c4', '#3b2a18', '#9a6b2f'], ['وردي', '#fdeef0', '#f5d5dc', '#5a2033', '#b8647a'], ['عنابي', '#6d1730', '#2a0611', '#fbe9d3', '#e0b36a'], ['أبيض', '#ffffff', '#ffffff', '#1d1d1f', '#8a8a8e'], ['غروب', '#f39a63', '#5b2a6e', '#fff8ee', '#ffe0a3'], ['أسود', '#161616', '#000000', '#f3f3f3', '#d4af5a']];
-const STYLES = ['إطار مزدوج', 'نجوم الأركان', 'محراب', 'شبكة هندسية', 'بسيط'];
+const STYLES = ['إطار مزدوج', 'نجوم الأركان', 'محراب', 'شبكة هندسية', 'بسيط', '🌹 ورد جوري', '🌸 زهر الكرز', '🌼 أقحوان', '🌷 توليب', '💐 إكليل ورد', '🌺 بستان'];
 const fontCss = el('link'); fontCss.rel = 'stylesheet';
 fontCss.href = 'https://fonts.googleapis.com/css2?' + FONTS.map(f => 'family=' + f[1].replace(/ /g, '+')).join('&') + '&display=swap';
 document.head.append(fontCss);
@@ -1186,7 +1186,32 @@ function star(x, cx, cy, r) {
   for (let i = 0; i <= 16; i++) { const a = i * Math.PI / 8, q = i % 2 ? r * .7 : r; x.lineTo(cx + q * Math.cos(a), cy + q * Math.sin(a)); }
   x.stroke();
 }
+function oval(x, cx, cy, rx, ry, a, c) { x.fillStyle = c; x.beginPath(); x.ellipse(cx, cy, rx, ry, a, 0, Math.PI * 2); x.fill(); }
+function around(x, cx, cy, n, dist, rx, ry, c, turn = 0) { for (let i = 0; i < n; i++) { const a = turn + i * Math.PI * 2 / n; oval(x, cx + dist * Math.cos(a), cy + dist * Math.sin(a), rx, ry, a, c); } }
+function leaf(x, cx, cy, r, a) { oval(x, cx + r * Math.cos(a), cy + r * Math.sin(a), r * .75, r * .32, a, '#4f8a55'); }
+function rose(x, cx, cy, r, c = ['#a8153a', '#cf2e50', '#e8607a']) {
+  [.3, 2.4, 4.5].forEach(a => leaf(x, cx, cy, r, a));
+  around(x, cx, cy, 6, r * .55, r * .45, r * .55, c[0]); around(x, cx, cy, 5, r * .32, r * .35, r * .43, c[1], .5); around(x, cx, cy, 4, r * .15, r * .24, r * .3, c[2], 1);
+  x.strokeStyle = c[0]; x.lineWidth = Math.max(2, r * .05); for (let i = 0; i < 3; i++) { x.beginPath(); x.arc(cx, cy, r * (.07 + i * .08), i * 2, i * 2 + 4.2); x.stroke(); }
+}
+function blossom(x, cx, cy, r, petal = '#f6a9c0', heart = '#d9486f') { around(x, cx, cy, 5, r * .5, r * .5, r * .38, petal); oval(x, cx, cy, r * .2, r * .2, 0, heart); around(x, cx, cy, 6, r * .3, r * .05, r * .05, '#f4d35e'); }
+function daisy(x, cx, cy, r) { leaf(x, cx, cy, r, 1); around(x, cx, cy, 14, r * .6, r * .45, r * .13, '#fffdf5'); oval(x, cx, cy, r * .3, r * .3, 0, '#f2b01e'); }
+function tulip(x, cx, cy, r, c) {
+  x.strokeStyle = '#4f8a55'; x.lineWidth = r * .14; x.beginPath(); x.moveTo(cx, cy); x.lineTo(cx, cy + r * 2.4); x.stroke();
+  leaf(x, cx, cy + r * 1.8, r * .8, -2.3); leaf(x, cx, cy + r * 1.8, r * .8, -.8);
+  [-.45, .45, 0].forEach(a => oval(x, cx + a * r, cy, r * .42, r * .8, a * .7, a ? c : '#ff8c9b'));
+}
+function flowers(x, style) {
+  const corners = [[115, 115, 1], [965, 115, .7], [115, 1235, .7], [965, 1235, 1]];
+  if (style === 5) corners.forEach(([a, b, k]) => { rose(x, a, b, 110 * k); rose(x, a + (a < 540 ? 150 : -150), b - (b < 675 ? 40 : -40), 55 * k); });
+  if (style === 6) corners.forEach(([a, b]) => { const dx = a < 540 ? 1 : -1, dy = b < 675 ? 1 : -1; [[0, 0, 80], [140, -20, 48], [-20, 150, 55], [240, 0, 28], [10, 270, 30]].forEach(([p, q, r]) => blossom(x, a + p * dx, b + q * dy, r)); });
+  if (style === 7) for (let a = 90; a <= 990; a += 150) { daisy(x, a, 100, 65); daisy(x, a, 1250, 65); }
+  if (style === 8) for (let i = 0; i < 7; i++) tulip(x, 120 + i * 140, 1120 + (i % 2) * 40, 55, ['#d6293e', '#e86a92', '#f2a93b'][i % 3]);
+  if (style === 9) for (let i = 0; i < 28; i++) { const a = i * Math.PI / 14, cx = 540 + 475 * Math.cos(a), cy = 675 + 610 * Math.sin(a); leaf(x, cx, cy, 55, a + 1.6); i % 2 ? rose(x, cx, cy, 50, ['#c4567a', '#e58aa5', '#f7c3d1']) : blossom(x, cx, cy, 38, '#fff2f5'); }
+  if (style === 10) { for (let i = 0; i < 9; i++) { const a = 80 + i * 115; i % 3 === 0 ? rose(x, a, 1220, 75) : i % 3 === 1 ? daisy(x, a, 1190, 55) : blossom(x, a, 1240, 60, '#b79ced', '#6d4bb0'); } [[100, 100], [980, 100]].forEach(([a, b]) => { rose(x, a, b, 80, ['#c8641e', '#ee8b3a', '#f8b46b']); blossom(x, a + (a < 540 ? 110 : -110), b - 20, 40); }); }
+}
 function ornament(x, style, color) {
+  if (style >= 5) { x.strokeStyle = color; x.lineWidth = 2; x.strokeRect(45, 45, 990, 1260); return flowers(x, style); }
   x.strokeStyle = x.fillStyle = color; x.lineWidth = 4;
   if (style === 0) { x.strokeRect(50, 50, 980, 1250); x.lineWidth = 2; x.strokeRect(70, 70, 940, 1210); [[70, 70], [1010, 70], [70, 1280], [1010, 1280]].forEach(([a, b]) => { x.save(); x.translate(a, b); x.rotate(Math.PI / 4); x.fillRect(-14, -14, 28, 28); x.restore(); }); }
   if (style === 1) { [[120, 120], [960, 120], [120, 1230], [960, 1230]].forEach(([a, b]) => { star(x, a, b, 70); star(x, a, b, 38); }); x.lineWidth = 2; [[210, 120, 870, 120], [210, 1230, 870, 1230], [120, 210, 120, 1140], [960, 210, 960, 1140]].forEach(([a, b, c, d]) => { x.beginPath(); x.moveTo(a, b); x.lineTo(c, d); x.stroke(); }); }
@@ -1197,8 +1222,9 @@ function ornament(x, style, color) {
 }
 async function drawCard(text, o) {
   const font = FONTS[o.font][1], [, top, bottom, ink, accent] = THEMES[o.theme];
-  await document.fonts.load('64px "' + font + '"', text).catch(() => {});
-  const cv = el('canvas'); cv.width = 1080; cv.height = 1350; const x = cv.getContext('2d');
+  // لا ننتظر الخط أكثر من ثانيتين حتى لا تعلق الشاشة
+  await Promise.race([document.fonts.load('64px "' + font + '"', text).catch(() => {}), new Promise(r => setTimeout(r, 2000))]);
+  const cv = cardCanvas; cv.width = 1080; cv.height = 1350; const x = cv.getContext('2d');
   const g = x.createLinearGradient(0, 0, 0, 1350); g.addColorStop(0, top); g.addColorStop(1, bottom); x.fillStyle = g; x.fillRect(0, 0, 1080, 1350);
   ornament(x, o.style, accent);
   x.fillStyle = ink; x.textAlign = 'center'; x.textBaseline = 'middle'; x.direction = 'rtl';
@@ -1212,17 +1238,37 @@ async function drawCard(text, o) {
   const h = size * tall; lines.forEach((l, i) => x.fillText(l, 540, 690 - (lines.length - 1) * h / 2 + i * h, 840));
   return new Promise(r => cv.toBlob(r, 'image/jpeg', .9));
 }
-async function designCard(text, o = { font: 0, theme: 0, style: 0 }) {
-  const blob = await drawCard(text, o), local = URL.createObjectURL(blob);
-  const preview = el('img', 'view'); preview.src = local;
+// لوحة رسم واحدة: آيباد يتعطل إذا أنشئت لوحات كبيرة كثيرة
+const cardCanvas = el('canvas');
+async function designCard(text) {
+  const o = { font: 0, theme: 0, style: 0 };
+  const preview = el('img', 'view'), go = el('button', 'opt', '📤 إرسال'), save = el('a', 'opt', '⬇️ تنزيل');
+  save.download = 'athar-card.jpg';
+  let blob = null, busy = false, again = false;
+  async function render() {
+    if (busy) { again = true; return; }
+    busy = true;
+    try {
+      do {
+        again = false; blob = await drawCard(text, o); if (!blob) throw new Error('تعذّر رسم البطاقة');
+        if (save.href) URL.revokeObjectURL(save.href);
+        preview.src = save.href = URL.createObjectURL(blob);
+      } while (again);
+    } catch (e) { toast(e.message); }
+    busy = false;
+  }
   const row = (list, key) => {
     const d = el('div', 'picks');
-    list.forEach((name, i) => { const b = el('button', o[key] === i ? 'on' : '', name); b.onclick = () => attempt(() => designCard(text, { ...o, [key]: i })); d.append(b); });
+    list.forEach((name, i) => {
+      const b = el('button', o[key] === i ? 'on' : '', name);
+      b.onclick = () => { o[key] = i; [...d.children].forEach(c => c.classList.toggle('on', c === b)); render(); };
+      d.append(b);
+    });
     return d;
   };
-  const go = el('button', 'opt', '📤 إرسال'); go.onclick = () => attempt(async () => { closeViewer(); const url = await upload(blob); if (url) await send({ kind: 'image', mediaUrl: url }); });
-  const save = el('a', 'opt', '⬇️ تنزيل'); save.href = local; save.download = 'athar-card.jpg';
+  go.onclick = () => attempt(async () => { if (!blob || busy) return toast('انتظر لحظة'); closeViewer(); const url = await upload(blob); if (url) await send({ kind: 'image', mediaUrl: url }); });
   openViewer(preview, row(FONTS.map(f => f[0]), 'font'), row(THEMES.map(t => t[0]), 'theme'), row(STYLES, 'style'), go, save);
+  await render();
 }
 function newCard(t) {
   const title = prompt('العنوان'); if (!title) return;
