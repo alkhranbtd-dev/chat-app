@@ -54,6 +54,7 @@ async function start() {
     me = saved.me; convs = saved.convs || [];
     $('meName').textContent = me.name; $('meAv').textContent = initial(me.name);
     $('splash').hidden = true; $('app').hidden = false; renderConvs();
+    try { mediaBase = localStorage.getItem('media') || ''; statuses = (JSON.parse(localStorage.getItem('st')) || []).filter(s => Date.now() - s.at < 864e5); paintRings(); } catch (e) {}
   }
   const slow = setTimeout(() => { $('splashMsg').textContent = 'الخادم يستيقظ… قد يستغرق دقيقة'; }, 4000);
   try { me = await api('/api/me'); }
@@ -541,6 +542,7 @@ async function loadState() {
   const c = cur; if (!c) return;
   try { const s = await api('/api/conversations/' + c.id + '/state'); if (cur !== c && (!cur || cur.id !== c.id)) return; state = s; } catch (e) { return; }
   joinBtn.hidden = !state.call || !!call;
+  paintCards();
   const others = c.members.filter(m => m.id !== me.id);
   $('msgs').querySelectorAll('.msg').forEach(b => {
     b.querySelectorAll('.rx').forEach(x => x.remove());
@@ -1067,10 +1069,14 @@ function play(list, i) {
 }
 async function loadRings() {
   if (!me || !token) return;
-  try { await myPhoto(); statuses = await api('/api/statuses'); paintRings(); } catch (e) {}
+  try {
+    if (!mediaBase) paintRings();
+    statuses = await api('/api/statuses'); localStorage.setItem('st', JSON.stringify(statuses)); paintRings();
+    await myPhoto(); localStorage.setItem('media', mediaBase); paintRings();
+  } catch (e) {}
 }
 statusBtn.hidden = true; statusBtn.style.display = 'none';
-setTimeout(loadRings, 1500); setInterval(() => { if (!document.hidden) loadRings(); }, 30000);
+setTimeout(loadRings, 100); setInterval(() => { if (!document.hidden) loadRings(); }, 30000);
 
 /* تثبيت المحادثات وأرشفتها (ضغط مطوّل) */
 const ids = key => { try { return JSON.parse(localStorage.getItem(key)) || []; } catch (e) { return []; } };
@@ -1108,7 +1114,102 @@ gear.onclick = () => {
 const stateNow = loadState; let stateTimer = 0;
 loadState = () => { clearTimeout(stateTimer); stateTimer = setTimeout(stateNow, 300); };
 const logoutClean = logout;
-logout = () => { history_.clear(); shown = null; Object.keys(localStorage).filter(k => k.startsWith('m:')).forEach(k => localStorage.removeItem(k)); logoutClean(); };
+logout = () => { history_.clear(); shown = null; statuses = []; localStorage.removeItem('st'); Object.keys(localStorage).filter(k => k.startsWith('m:')).forEach(k => localStorage.removeItem(k)); logoutClean(); };
+
+/* علامات داخل التسجيل */
+let marks = [];
+const markBtn = el('button', '', '🔖'); markBtn.title = 'علامة'; $('recSend').before(markBtn);
+markBtn.onclick = () => { marks.push(Math.floor((Date.now() - recStart) / 1000)); toast('علامة ' + marks.length, 1200); };
+$('btnMic').addEventListener('click', () => marks = []);
+const sendMarks = send;
+send = p => { if (p.kind === 'audio' && !p.body && !p.convId && marks.length) { p = { ...p, body: '🔖' + marks.join(',') }; marks = []; } return sendMarks(p); };
+
+/* رسائل محمية وبطاقات */
+const special = body => String(body).startsWith('🧩') ? '🧩 بطاقة' : String(body).startsWith('🛡️') ? '🛡️ رسالة محمية' : String(body).startsWith('🔒1:') ? '👁️ لمرة واحدة' : null;
+const renderMask = renderConvs;
+renderConvs = () => { convs.forEach(c => { const t = c.last && special(c.last.body); if (t) c.last = { ...c.last, body: t }; }); renderMask(); };
+const decoratePlain = decorate;
+decorate = (m, b) => {
+  decoratePlain(m, b);
+  const body = String(m.body || '');
+  if (m.kind === 'audio' && body.startsWith('🔖')) {
+    const a = b.querySelector('audio');
+    body.slice(2).split(',').map(Number).forEach((s, i) => {
+      const x = el('button', 'dots', '🔖' + (i + 1) + ' · ' + Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'));
+      x.onclick = e => { e.stopPropagation(); a.currentTime = s; a.play(); }; b.append(x);
+    });
+  }
+  if (m.kind !== 'text') return;
+  const box = [...b.children].find(x => x.textContent === body); if (!box) return;
+  if (body.startsWith('🛡️')) { box.textContent = '🛡️ ' + body.slice(3); b.classList.add('locked'); b.dataset.wm = nameOf(m.sender_id); }
+  if (body.startsWith('🧩')) { try { b.card = JSON.parse(body.slice(2)); box.className = 'card'; box.textContent = b.card.title; b.dataset.card = m.id; } catch (e) {} }
+};
+function paintCards() {
+  $('msgs').querySelectorAll('[data-card]').forEach(b => {
+    const d = b.card, v = (state.cards || {})[b.dataset.card] || {}, box = b.querySelector('.card'), mine = v['u:' + me.id] || [], conv = cur.id;
+    const set = (key, val) => attempt(async () => { await post('/api/conversations/' + conv + '/card', { msg: b.dataset.card, key, val }); loadState(); });
+    const users = Object.keys(v).filter(k => k.startsWith('u:'));
+    box.textContent = ''; box.append(el('b', '', d.title));
+    d.items.forEach((item, i) => {
+      const who = users.filter(k => v[k].includes(i)), done = d.t === 'list' && v['i:' + i];
+      let label = item.n;
+      if (d.t === 'bill') label += ' · ' + item.p + (who.length ? ' (' + who.map(k => nameOf(k.slice(2))).join('، ') + ')' : '');
+      if (d.t === 'time') label += ' · ' + who.length + ' 👤';
+      const x = el('button', 'opt', (d.t === 'list' ? (done ? '✅ ' : '⬜ ') : (mine.includes(i) ? '✔ ' : '')) + label);
+      if (done) x.style.textDecoration = 'line-through';
+      if (d.t === 'time' && users.length > 1 && who.length === users.length) x.style.background = '#1f8a5d';
+      x.onclick = e => { e.stopPropagation(); d.t === 'list' ? set('i:' + i, !done) : set('u:' + me.id, mine.includes(i) ? mine.filter(n => n !== i) : [...mine, i]); };
+      box.append(x);
+    });
+    if (d.t === 'bill') users.forEach(k => {
+      const sum = v[k].reduce((t, i) => t + (d.items[i] ? d.items[i].p / users.filter(u => v[u].includes(i)).length : 0), 0);
+      box.append(el('div', '', nameOf(k.slice(2)) + ': ' + sum.toFixed(2)));
+    });
+  });
+}
+const menuSpecial = msgMenu;
+msgMenu = m => {
+  const body = String(m.body || '');
+  if (body.startsWith('🛡️') || body.startsWith('🧩')) return openModal(() => { if (m.sender_id === me.id) option('🗑️ حذف للجميع', () => attempt(async () => { await api('/api/messages/' + m.id, { method: 'DELETE' }); closeModal(); })); });
+  menuSpecial(m);
+  if (m.kind === 'text' && !body.startsWith('🔒1:')) option('🎨 تحويل إلى بطاقة', () => { closeModal(); attempt(() => designCard(body)); });
+};
+async function designCard(text) {
+  await document.fonts.load('64px Amiri').catch(() => {});
+  const cv = el('canvas'); cv.width = 1080; cv.height = 1350; const x = cv.getContext('2d');
+  const g = x.createLinearGradient(0, 0, 0, 1350); g.addColorStop(0, '#14603f'); g.addColorStop(1, '#06241a'); x.fillStyle = g; x.fillRect(0, 0, 1080, 1350);
+  x.strokeStyle = '#d4af5a'; x.lineWidth = 6; x.strokeRect(50, 50, 980, 1250); x.lineWidth = 2; x.strokeRect(68, 68, 944, 1214);
+  x.fillStyle = '#f7ecd0'; x.textAlign = 'center'; x.direction = 'rtl';
+  let size = 72, lines;
+  do {
+    x.font = size + 'px Amiri, serif'; lines = [];
+    text.slice(0, 700).split('\n').forEach(par => { let l = ''; par.split(' ').forEach(w => { if (l && x.measureText(l + ' ' + w).width > 860) { lines.push(l); l = w; } else l = l ? l + ' ' + w : w; }); lines.push(l); });
+    size -= 4;
+  } while (lines.length * size * 1.9 > 1100 && size > 28);
+  const h = size * 1.9; lines.forEach((l, i) => x.fillText(l, 540, 675 - (lines.length - 1) * h / 2 + i * h, 900));
+  const blob = await new Promise(r => cv.toBlob(r, 'image/jpeg', .9)), local = URL.createObjectURL(blob);
+  const preview = el('img', 'view'); preview.src = local;
+  const go = el('button', 'opt', '📤 إرسال'); go.onclick = () => attempt(async () => { closeViewer(); const url = await upload(blob); if (url) await send({ kind: 'image', mediaUrl: url }); });
+  const save = el('a', 'opt', '⬇️ تنزيل للمشاركة'); save.href = local; save.download = 'athar-card.jpg';
+  openViewer(preview, go, save);
+}
+function newCard(t) {
+  const title = prompt('العنوان'); if (!title) return;
+  const raw = prompt(t === 'bill' ? 'الأصناف وأسعارها، مثل: بيتزا 30، عصير 10' : t === 'time' ? 'الأوقات، مثل: الخميس 8، الجمعة 5' : 'الأغراض، مثل: خبز، حليب'); if (!raw) return;
+  const ar = s => s.replace(/[٠-٩]/g, d => '٠١٢٣٤٥٦٧٨٩'.indexOf(d));
+  const items = raw.split(/[،,\n]/).map(s => s.trim()).filter(Boolean).slice(0, 20).map(s => { if (t !== 'bill') return { n: s }; const f = ar(s).match(/^(.*?)\s*(\d+(?:\.\d+)?)$/); return f ? { n: f[1] || 'صنف', p: +f[2] } : null; }).filter(Boolean);
+  if (!items.length) return toast('لم أفهم الأصناف، اكتب السعر بعد كل صنف');
+  closeModal(); sendMarks({ kind: 'text', body: '🧩' + JSON.stringify({ t, title, items }) });
+}
+const plus = el('button', '', '➕'); $('btnAttach').before(plus);
+plus.onclick = () => openModal(() => {
+  option('🧾 تقسيم الفاتورة', () => newCard('bill'));
+  option('🗓️ الاتفاق على وقت', () => newCard('time'));
+  option('🛒 قائمة مشتركة', () => newCard('list'));
+  option('🛡️ رسالة محمية من التوجيه والنسخ', () => { const t = prompt('اكتب الرسالة'); if (t) { closeModal(); sendMarks({ kind: 'text', body: '🛡️' + t }); } });
+  option('🎨 بطاقة من نص أو شعر', () => { const t = prompt('اكتب النص'); if (t) { closeModal(); attempt(() => designCard(t)); } });
+  ['كل عام وأنتم بخير، أعاده الله عليكم باليمن والبركات', 'مبارك لكم، وأتمّ الله فرحتكم على خير', 'تقبّل الله منا ومنكم صالح الأعمال'].forEach(t => option('💌 ' + t.split('،')[0], () => { closeModal(); attempt(() => designCard(t)); }));
+});
 
 /* ---------- تشغيل ---------- */
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});

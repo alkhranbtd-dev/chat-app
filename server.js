@@ -353,7 +353,9 @@ app.get('/api/conversations/:id/state', auth, member, async (req, res) => {
   const id = req.params.id, reactions = {}, seen = {};
   for (const r of await kvList(`react:${id}:`)) reactions[r.k.split(':')[2]] = r.v;
   for (const r of await kvList(`seen:${id}:`)) seen[r.k.split(':')[2]] = r.v;
-  res.json({ reactions, seen, muted: !!(await kvGet(`mute:${req.user.id}:${id}`)), call: callRooms.has(id) });
+  const cards = {};
+  for (const r of await kvList(`card:${id}:`)) cards[r.k.split(':')[2]] = r.v;
+  res.json({ cards, reactions, seen, muted: !!(await kvGet(`mute:${req.user.id}:${id}`)), call: callRooms.has(id) });
 });
 app.post('/api/conversations/:id/seen', auth, member, async (req, res) => {
   await kvSet(`seen:${req.params.id}:${req.user.id}`, new Date().toISOString()); changed(req.params.id); res.json({});
@@ -530,6 +532,16 @@ app.post('/api/messages/:id/opened', auth, async (req, res) => {
   res.json({ ok: true });
 });
 
+// البطاقات التفاعلية
+app.post('/api/conversations/:id/card', auth, member, async (req, res) => {
+  const { msg, key, val } = req.body, id = req.params.id;
+  const { data: m } = await sb.from('messages').select('id,body').eq('id', msg).eq('conv_id', id).maybeSingle();
+  if (!m || !String(m.body).startsWith('🧩') || !(key === 'u:' + req.user.id || /^i:\d{1,2}$/.test(key))) return res.status(400).json({ error: 'غير مسموح' });
+  const k = `card:${id}:${m.id}`, v = await kvGet(k) || {};
+  v[key] = Array.isArray(val) ? val.slice(0, 40).map(Number) : !!val;
+  const r = await kvSet(k, v); changed(id); saved(res, r);
+});
+
 /* ---------- رفع الملفات ---------- */
 app.post('/api/upload', limit('up', 60), auth, express.raw({ type: () => true, limit: '30mb' }), async (req, res) => {
   if (!Buffer.isBuffer(req.body) || !req.body.length) return res.status(400).json({ error: 'ملف فارغ' });
@@ -590,7 +602,7 @@ io.on('connection', socket => {
       if (error) throw error;
       io.to('conv:' + p.convId).emit('message:new', data);
       if (ack) ack({ ok: true });
-      notify(p.convId, uid, socket.user.name, String(row.body).startsWith('🔒1:') ? '👁️ لمرة واحدة' : row.body === 'sticker' ? '🌟 ملصق' : row.kind === 'text' ? row.body : ({ image: '🖼️ صورة', video: '🎞️ فيديو', audio: '🎤 رسالة صوتية', file: '📎 ملف' }[row.kind] || 'رسالة جديدة')).catch(console.error);
+      notify(p.convId, uid, socket.user.name, String(row.body).startsWith('🧩') ? '🧩 بطاقة' : String(row.body).startsWith('🛡️') ? '🛡️ رسالة محمية' : String(row.body).startsWith('🔒1:') ? '👁️ لمرة واحدة' : row.body === 'sticker' ? '🌟 ملصق' : row.kind === 'text' ? row.body : ({ image: '🖼️ صورة', video: '🎞️ فيديو', audio: '🎤 رسالة صوتية', file: '📎 ملف' }[row.kind] || 'رسالة جديدة')).catch(console.error);
     } catch (e) { if (ack) ack({ ok: false }); }
   });
 
