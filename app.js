@@ -197,7 +197,7 @@ function onMessage(m) {
   const c = convs.find(x => x.id === m.conv_id);
   if (c) { c.last = m; convs.sort((a, b) => new Date((b.last || b).created_at) - new Date((a.last || a).created_at)); renderConvs(); } else loadConvs();
 }
-function send(p) { return new Promise(res => socket.timeout(15000).emit('message:send', { convId: cur.id, ...p }, (err, r) => { if (err || !r || !r.ok) toast('تعذّر الإرسال'); res(r); })); }
+function send(p) { return new Promise(res => socket.timeout(15000).emit('message:send', { convId: cur && cur.id, ...p }, (err, r) => { if (err || !r || !r.ok) toast('تعذّر الإرسال'); res(r); })); }
 
 /* الكتابة */
 const txt = $('txt');
@@ -940,7 +940,7 @@ $('chatTitle').onclick = () => {
 let viewer = null;
 function closeViewer() { if (viewer) { viewer.remove(); viewer = null; } }
 function openViewer(...nodes) {
-  closeViewer(); viewer = el('div', 'viewer');
+  closeViewer(); $('modal').hidden = true; viewer = el('div', 'viewer');
   const x = el('button', 'x', '✕'); x.onclick = closeViewer; viewer.append(x, ...nodes); document.body.append(viewer);
 }
 async function download(url) {
@@ -1028,7 +1028,7 @@ function setOnce(v) { once = v; onceBtn.classList.toggle('on', v); }
 onceBtn.onclick = () => { if (!cur || cur.kind !== 'dm') return toast('لمرة واحدة في المحادثات الثنائية فقط'); setOnce(!once); toast(once ? 'رسالتك القادمة تُعرض مرة واحدة' : 'إرسال عادي'); };
 const sendPlain = send;
 send = p => {
-  if (!once || p.convId || cur.kind !== 'dm' || p.body === 'sticker' || p.kind === 'file') return sendPlain(p);
+  if (!once || p.convId || !cur || cur.kind !== 'dm' || p.body === 'sticker' || p.kind === 'file') return sendPlain(p);
   setOnce(false); return sendPlain({ ...p, body: '🔒1:' + (p.kind === 'text' ? p.body : '') });
 };
 $('btnBack').addEventListener('click', () => setOnce(false));

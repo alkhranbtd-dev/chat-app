@@ -213,3 +213,7 @@ canvas.draw{touch-action:none;max-width:100%;max-height:55vh;width:auto;height:a
 #away{padding:6px 12px;text-align:center;font-size:.85rem;background:#3a2f14;color:#ffe9b0;flex:none}
 #away[hidden]{display:none}
 .pending{align-self:flex-end;max-width:85%;padding:8px 14px;border:1px dashed #d4af5a;border-radius:16px;opacity:.75;white-space:pre-wrap}
+/* ترتيب الطبقات: المكالمة الواردة فوق كل النوافذ */
+.viewer{z-index:55}
+.viewer.lock{z-index:100}
+#incoming{z-index:90}

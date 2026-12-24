@@ -383,7 +383,7 @@ app.get('/api/conversations/:id/messages', auth, async (req, res) => {
   const gone = await kvGet(`cleared:${req.user.id}:${req.params.id}`);
   if (gone) q = q.gt('created_at', gone.at);
   const { data } = await q;
-  res.json((data || []).reverse().map(seal));
+  res.json((data || []).reverse().filter(m => !req.query.q || seal(m) === m).map(seal));
 });
 
 /* ---------- إضافات ---------- */
