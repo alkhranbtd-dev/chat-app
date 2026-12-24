@@ -289,7 +289,7 @@ app.post('/api/conversations/:id/admin', auth, async (req, res) => {
 });
 
 async function ownMessage(req, res) {
-  const { data: m } = await sb.from('messages').select('id,conv_id,sender_id,kind').eq('id', req.params.id).maybeSingle();
+  const { data: m } = await sb.from('messages').select('id,conv_id,sender_id,kind,body,media_url').eq('id', req.params.id).maybeSingle();
   if (!m || m.sender_id !== req.user.id || !(await isMember(req.user.id, m.conv_id))) { res.status(403).json({ error: 'غير مسموح' }); return null; }
   return m;
 }
@@ -297,7 +297,8 @@ app.delete('/api/messages/:id', auth, async (req, res) => {
   const m = await ownMessage(req, res); if (!m) return;
   const { error } = await sb.from('messages').delete().eq('id', m.id);
   if (error) return res.status(500).json({ error: 'تعذّر الحذف' });
-  io.to('conv:' + m.conv_id).emit('message:changed', m); res.json({ ok: true });
+  io.to('conv:' + m.conv_id).emit('message:changed', { conv_id: m.conv_id }); res.json({ ok: true });
+  if (m.body !== 'sticker') dropFile(m.media_url).catch(console.error);
 });
 app.patch('/api/messages/:id', auth, async (req, res) => {
   const m = await ownMessage(req, res); if (!m) return;
@@ -305,7 +306,7 @@ app.patch('/api/messages/:id', auth, async (req, res) => {
   if (!body || m.kind !== 'text') return res.status(400).json({ error: 'لا يمكن التعديل' });
   const { error } = await sb.from('messages').update({ body }).eq('id', m.id);
   if (error) return res.status(500).json({ error: 'تعذّر التعديل' });
-  io.to('conv:' + m.conv_id).emit('message:changed', m); res.json({ ok: true });
+  io.to('conv:' + m.conv_id).emit('message:changed', { conv_id: m.conv_id }); res.json({ ok: true });
 });
 
 app.patch('/api/me', auth, limit('me', 20), async (req, res) => {
@@ -429,7 +430,7 @@ app.get('/api/statuses', auth, async (req, res) => {
   const out = [];
   for (const r of await kvList('status:')) {
     const [, uid, at] = r.k.split(':');
-    if (Date.now() - at > 864e5) { await kvDel(r.k); continue; }
+    if (Date.now() - at > 864e5) { await kvDel(r.k); await dropFile(r.v.url); continue; }
     if (!names.has(uid) || await kvGet(`block:${uid}:${me}`) || await kvGet(`block:${me}:${uid}`)) continue;
     out.push({ ...r.v, uid, at: +at, name: names.get(uid) });
   }
@@ -441,7 +442,11 @@ app.post('/api/statuses', auth, limit('status', 30), async (req, res) => {
   if (!text && !url) return res.status(400).json({ error: 'الحالة فارغة' });
   saved(res, await kvSet(`status:${req.user.id}:${Date.now()}`, { text, url, video: !!req.body.video }));
 });
-app.delete('/api/statuses/:at', auth, async (req, res) => saved(res, await kvDel(`status:${req.user.id}:${req.params.at}`)));
+app.delete('/api/statuses/:at', auth, async (req, res) => {
+  const k = `status:${req.user.id}:${req.params.at}`, old = await kvGet(k), r = await kvDel(k);
+  if (old && !r.error) await dropFile(old.url);
+  saved(res, r);
+});
 
 // حذف المحادثة من عندي، أو حذف المجموعة للجميع (المشرف)
 app.delete('/api/conversations/:id', auth, member, async (req, res) => {
@@ -578,6 +583,29 @@ app.post('/api/conversations/:id/pin', auth, member, async (req, res) => {
   const r = await kvSet(k, { id: m.id, text: m.kind === 'text' && !/^(🔒1:|⏳|🤫)/.test(m.body) ? m.body.slice(0, 100) : 'رسالة مثبتة' });
   changed(id); saved(res, r);
 });
+
+/* ---------- المنظف التلقائي ---------- */
+// يحذف الملف من التخزين فقط إذا لم تعد تستعمله رسالة أو حالة
+async function dropFile(url) {
+  const file = String(url || '').split('/public/media/')[1];
+  if (!file || /^(avatars|groups)\//.test(file)) return;
+  const { data, error } = await sb.from('messages').select('id').eq('media_url', url).limit(1);
+  if (error || (data && data.length) || (await kvList('status:')).some(r => r.v.url === url)) return;
+  await sb.storage.from('media').remove([file]);
+}
+async function cleanup() {
+  for (const r of await kvList('status:')) {
+    if (Date.now() - r.k.split(':')[2] > 864e5) { await kvDel(r.k); await dropFile(r.v.url); }
+  }
+  const before = new Date(Date.now() - 90 * 864e5).toISOString();
+  const { data } = await sb.from('messages').select('id,media_url').in('kind', ['video', 'audio']).lt('created_at', before).limit(200);
+  for (const m of data || []) {
+    const { error } = await sb.from('messages').update({ kind: 'text', media_url: null, body: '🗂️ حُذف الملف لأنه أقدم من 3 أشهر' }).eq('id', m.id);
+    if (!error) await dropFile(m.media_url);
+  }
+}
+setTimeout(() => cleanup().catch(console.error), 5 * 60e3);
+setInterval(() => cleanup().catch(console.error), 6 * 3600e3);
 
 /* ---------- رفع الملفات ---------- */
 app.post('/api/upload', limit('up', 60), auth, express.raw({ type: () => true, limit: '30mb' }), async (req, res) => {
