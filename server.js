@@ -66,6 +66,34 @@ for (const [route, file] of Object.entries(FILES)) {
 }
 
 app.set('trust proxy', 1);
+app.disable('x-powered-by');
+// رؤوس الحماية
+app.use((req, res, next) => {
+  res.set({ 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'no-referrer', 'Strict-Transport-Security': 'max-age=31536000' });
+  next();
+});
+// منع الملفات التي قد تحمل شفرة
+app.use(['/api/upload', '/api/upload-url'], (req, res, next) => {
+  const type = String((req.body && req.body.type) || req.headers['content-type'] || '') + ' ' + String(req.headers['x-file-type'] || '');
+  if (/html|svg|xml(?!formats)|javascript/i.test(type)) return res.status(400).json({ error: 'نوع الملف غير مسموح' });
+  next();
+});
+// قفل الدخول للبريد بعد محاولات خاطئة متكررة
+const fails = new Map();
+const lockout = (req, res, next) => {
+  const email = String((req.body || {}).email || '').trim().toLowerCase(), f = fails.get(email);
+  if (f && f.n >= 8 && Date.now() < f.until) return res.status(429).json({ error: 'الحساب مقفل مؤقتًا، حاول بعد ربع ساعة' });
+  res.on('finish', () => {
+    if (res.statusCode < 400) return fails.delete(email);
+    const old = fails.get(email), live = old && Date.now() < old.until;
+    if (fails.size > 5000) fails.clear();
+    fails.set(email, { n: live ? old.n + 1 : 1, until: Date.now() + 15 * 60e3 });
+  });
+  next();
+};
+// رمز الدعوة: يعمل إذا أضفت INVITE_CODE في Render
+const invited = (req, res, next) => !process.env.INVITE_CODE || String((req.body || {}).invite || '').trim() === process.env.INVITE_CODE.trim()
+  ? next() : res.status(403).json({ error: 'رمز الدعوة غير صحيح' });
 const hits = new Map();
 const limit = (name, max) => (req, res, next) => {
   const k = name + req.ip, now = Date.now();
@@ -108,7 +136,7 @@ function joinAndNotify(convId, userIds) {
 }
 
 /* ---------- الحسابات ---------- */
-app.post('/api/register', limit('reg', 10), async (req, res) => {
+app.post('/api/register', limit('reg', 10), invited, async (req, res) => {
   const name = String(req.body.name || '').trim().slice(0, 50);
   const email = String(req.body.email || '').trim().toLowerCase();
   const pw = String(req.body.password || '');
@@ -122,7 +150,7 @@ app.post('/api/register', limit('reg', 10), async (req, res) => {
   res.json({ token: sign(data), user: data });
 });
 
-app.post('/api/login', limit('login', 15), async (req, res) => {
+app.post('/api/login', limit('login', 15), lockout, async (req, res) => {
   const email = String(req.body.email || '').trim().toLowerCase();
   const pw = String(req.body.password || '');
   const { data, error: dbErr } = await sb.from('users').select('id,name,email,pass_hash').eq('email', email).maybeSingle();

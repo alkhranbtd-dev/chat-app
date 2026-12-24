@@ -1720,6 +1720,16 @@ gear.onclick = () => {
   option('✅ تعليم الكل كمقروء', () => { convs.forEach(c => { if (c.last) localStorage.setItem('r' + c.id, c.last.created_at); delete unread[c.id]; }); closeModal(); renderConvs(); });
 };
 
+// رمز الدعوة عند إنشاء حساب جديد
+const plainFetch = window.fetch.bind(window);
+window.fetch = async (url, opts) => {
+  if (url !== '/api/register' || !opts) return plainFetch(url, opts);
+  const send_ = invite => plainFetch(url, { ...opts, body: JSON.stringify({ ...JSON.parse(opts.body), invite }) });
+  const first = await send_('');
+  if (first.status !== 403) return first;
+  return send_(prompt('أدخل رمز الدعوة') || '');
+};
+
 /* ---------- تشغيل ---------- */
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
 let deferredInstall = null;
