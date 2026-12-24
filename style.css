@@ -210,3 +210,6 @@ body.privacy #convs .conv:active>*,body.privacy #msgs .msg:active{filter:none}
 .viewer.lock input{max-width:320px;text-align:center}
 canvas.draw{touch-action:none;max-width:100%;max-height:55vh;width:auto;height:auto}
 .viewer>canvas.view.draw{height:auto}
+#away{padding:6px 12px;text-align:center;font-size:.85rem;background:#3a2f14;color:#ffe9b0;flex:none}
+#away[hidden]{display:none}
+.pending{align-self:flex-end;max-width:85%;padding:8px 14px;border:1px dashed #d4af5a;border-radius:16px;opacity:.75;white-space:pre-wrap}

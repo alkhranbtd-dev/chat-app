@@ -1730,6 +1730,68 @@ window.fetch = async (url, opts) => {
   return send_(prompt('أدخل رمز الدعوة') || '');
 };
 
+/* ===== صندوق الانتظار: تُحفظ الرسالة دون اتصال وتُرسل عند عودته ===== */
+const linked = () => navigator.onLine && socket && socket.connected;
+function paintPending() {
+  $('msgs').querySelectorAll('.pending').forEach(n => n.remove());
+  if (!cur) return;
+  read('outbox', []).filter(x => x.conv === cur.id).forEach(x => {
+    const d = el('div', 'pending', x.body + '  🕓');
+    d.onclick = () => { if (confirm('إلغاء إرسال هذه الرسالة؟')) { write('outbox', read('outbox', []).filter(y => y.key !== x.key)); paintPending(); } };
+    $('msgs').append(d);
+  });
+}
+const sendOnline = send;
+send = p => {
+  if (linked() || p.kind !== 'text' || once) return sendOnline(p);
+  const conv = p.convId || (cur && cur.id); if (!conv) return sendOnline(p);
+  write('outbox', [...read('outbox', []), { conv, body: p.body, key: Date.now() + Math.random() }]);
+  if (!p.convId) localStorage.removeItem('draft:' + conv);
+  paintPending(); scrollDown(); toast('لا يوجد اتصال، ستُرسل عند عودته 🕓');
+  return Promise.resolve({ ok: true });
+};
+let flushing = false;
+async function flush() {
+  if (flushing || !linked() || !me) return;
+  flushing = true;
+  for (const x of read('outbox', [])) {
+    if (!linked()) break;
+    const r = await new Promise(res => socket.timeout(15000).emit('message:send', { convId: x.conv, kind: 'text', body: x.body }, (err, r) => res(err ? null : r)));
+    if (!r) break;
+    write('outbox', read('outbox', []).filter(y => y.key !== x.key));
+    if (!r.ok) toast('تعذّر إرسال رسالة منتظرة', 6000);
+    paintPending();
+  }
+  flushing = false;
+}
+setInterval(flush, 5000); addEventListener('online', () => setTimeout(flush, 1500));
+const drawPlain = draw;
+draw = (id, list) => { drawPlain(id, list); paintPending(); scrollDown(); };
+
+/* ===== إخبارك بأن الطرف الآخر غير متصل ===== */
+const away = el('div'); away.id = 'away'; away.hidden = true; $('msgs').before(away);
+const peerOf = c => c && c.kind === 'dm' && c.members.find(m => m.id !== me.id);
+function checkPeer(done) {
+  const c = cur, other = peerOf(c);
+  if (!other) { away.hidden = true; return; }
+  if (!linked()) { away.textContent = '📵 أنت غير متصل بالإنترنت'; away.hidden = false; return; }
+  socket.timeout(5000).emit('online', { id: other.id }, (err, on) => {
+    if (err || !cur || cur.id !== c.id) return;
+    away.textContent = '⚪ ' + other.name + ' غير متصل الآن، قد لا يكون لديه إنترنت'; away.hidden = !!on;
+    if (done) done(on);
+  });
+}
+setInterval(() => { if (cur && !document.hidden) checkPeer(); else away.hidden = true; }, 7000);
+const openPeer = loadMessages;
+loadMessages = () => { away.hidden = true; setTimeout(checkPeer, 600); return openPeer(); };
+$('btnBack').addEventListener('click', () => away.hidden = true);
+const callPeer = startCall;
+startCall = video => {
+  if (!linked()) return toast('لا يوجد اتصال بالإنترنت');
+  checkPeer(on => { if (!on) toast('الطرف الآخر غير متصل الآن، وقد لا يرن هاتفه', 8000); });
+  return callPeer(video);
+};
+
 /* ---------- تشغيل ---------- */
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
 let deferredInstall = null;
