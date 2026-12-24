@@ -217,3 +217,17 @@ canvas.draw{touch-action:none;max-width:100%;max-height:55vh;width:auto;height:a
 .viewer{z-index:55}
 .viewer.lock{z-index:100}
 #incoming{z-index:90}
+
+#head{position:fixed;top:45%;left:8px;width:62px;height:62px;z-index:48;touch-action:none;border-radius:50%;box-shadow:0 4px 14px #0008;padding:0}
+#head .av{width:62px;height:62px;pointer-events:none}
+#head b{position:absolute;top:-4px;right:-4px;background:#e5484d;color:#fff;border-radius:12px;padding:0 7px;font-size:13px}
+#head[hidden],#headDrop[hidden]{display:none}
+#headDrop{position:fixed;bottom:30px;left:calc(50% - 30px);width:60px;height:60px;border-radius:50%;background:#000b;color:#fff;display:flex;align-items:center;justify-content:center;font-size:26px;z-index:47}
+#headDrop.hot{background:#c62b30;transform:scale(1.25)}
+#headPanel{position:fixed;left:8px;right:8px;bottom:8px;max-width:440px;margin-inline:auto;height:60dvh;z-index:52;display:flex;flex-direction:column;background:var(--card);border:2px solid var(--gold);border-radius:18px;overflow:hidden;box-shadow:0 8px 30px #0009}
+#headPanel header,#headPanel footer{display:flex;gap:8px;align-items:center;padding:8px 10px;flex:none}
+#headPanel header b{flex:1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#headPanel .list{flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:6px;padding:8px}
+#headPanel .list>div{align-self:flex-start;max-width:85%;padding:6px 10px;border-radius:12px;border:1px solid #8886;white-space:pre-wrap;word-break:break-word}
+#headPanel .list>.mine{align-self:flex-end;background:#1f8a5d;color:#fff}
+#headPanel input{flex:1;min-width:0;margin:0}

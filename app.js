@@ -777,7 +777,8 @@ const trap = () => { if (!history.state) history.pushState({ a: 1 }, ''); };
 document.addEventListener('click', trap, true);
 document.addEventListener('touchend', trap, true);
 addEventListener('popstate', () => {
-  if (viewer) closeViewer();
+  if (headPanel) closeHead();
+  else if (viewer) closeViewer();
   else if (!$('modal').hidden) closeModal();
   else if (call && !$('callView').hidden) minimize();
   else if (cur) $('btnBack').click();
@@ -1790,6 +1791,77 @@ startCall = video => {
   if (!linked()) return toast('لا يوجد اتصال بالإنترنت');
   checkPeer(on => { if (!on) toast('الطرف الآخر غير متصل الآن، وقد لا يرن هاتفه', 8000); });
   return callPeer(video);
+};
+
+/* ===== فقاعة المحادثة (اختيارية) ===== */
+let headPanel = null, headConv = null, headCount = 0;
+const bubble = el('button'); bubble.id = 'head'; bubble.hidden = true;
+const drop = el('div', '', '✕'); drop.id = 'headDrop'; drop.hidden = true; document.body.append(bubble, drop);
+const headOn = () => localStorage.getItem('heads') === '1';
+const headConvInfo = () => convs.find(c => c.id === headConv);
+function paintHead() {
+  const c = headConvInfo(); bubble.textContent = ''; if (!c) return;
+  bubble.append(avatar(c)); if (headCount) bubble.append(el('b', '', headCount));
+}
+function removeHead() { closeHead(); bubble.hidden = true; headConv = null; headCount = 0; }
+function closeHead() { if (!headPanel) return; headPanel.remove(); headPanel = null; bubble.hidden = !headConv; }
+async function fillHead() {
+  const id = headConv, box = headPanel && headPanel.querySelector('.list'); if (!box) return;
+  const list = await api('/api/conversations/' + id + '/messages'); if (!headPanel || headConv !== id) return;
+  box.textContent = '';
+  list.slice(-15).forEach(m => box.append(el('div', m.sender_id === me.id ? 'mine' : '', special(m.body) || (m.kind === 'text' ? m.body : m.kind === 'audio' ? '🎤 رسالة صوتية' : '📎 وسائط'))));
+  box.scrollTop = box.scrollHeight;
+  localStorage.setItem('r' + id, list.length ? list[list.length - 1].created_at : ''); delete unread[id]; renderConvs();
+  post('/api/conversations/' + id + '/seen').catch(() => {});
+}
+function openHead() {
+  const c = headConvInfo(); if (!c) return removeHead();
+  headCount = 0; paintHead(); bubble.hidden = true;
+  headPanel = el('div'); headPanel.id = 'headPanel';
+  const top = el('header'), full = el('button', '', '⤢ فتح المحادثة'), min = el('button', '', '—');
+  top.append(el('b', '', c.name), full, min);
+  const list = el('div', 'list'), bottom = el('footer'), input = el('input'), go = el('button', '', 'إرسال'); input.placeholder = 'رد سريع…';
+  bottom.append(input, go); headPanel.append(top, list, bottom); document.body.append(headPanel);
+  min.onclick = closeHead;
+  full.onclick = () => { const id = headConv; removeHead(); openConv(id); };
+  go.onclick = async () => {
+    const t = input.value.trim(); if (!t) return; input.value = '';
+    const r = await send({ convId: headConv, kind: 'text', body: t });
+    if (!r || !r.ok) input.value = t; else setTimeout(() => attempt(fillHead), 300);
+  };
+  attempt(fillHead);
+}
+let grab = null;
+bubble.onpointerdown = e => { bubble.setPointerCapture(e.pointerId); const r = bubble.getBoundingClientRect(); grab = { x: e.clientX, y: e.clientY, dx: e.clientX - r.left, dy: e.clientY - r.top, moved: false }; };
+const overDrop = () => { const a = bubble.getBoundingClientRect(), b = drop.getBoundingClientRect(); return Math.hypot(a.left + a.width / 2 - b.left - b.width / 2, a.top + a.height / 2 - b.top - b.height / 2) < 70; };
+bubble.onpointermove = e => {
+  if (!grab) return;
+  if (!grab.moved && Math.hypot(e.clientX - grab.x, e.clientY - grab.y) < 8) return;
+  grab.moved = true; drop.hidden = false;
+  bubble.style.left = Math.max(0, Math.min(innerWidth - 62, e.clientX - grab.dx)) + 'px';
+  bubble.style.top = Math.max(0, Math.min(innerHeight - 62, e.clientY - grab.dy)) + 'px';
+  drop.classList.toggle('hot', overDrop());
+};
+bubble.onpointerup = () => { if (!grab) return; const moved = grab.moved; grab = null; if (moved && overDrop()) removeHead(); else if (!moved) openHead(); drop.hidden = true; };
+bubble.onpointercancel = () => { grab = null; drop.hidden = true; };
+const bindHead = bindExtra;
+bindExtra = s => {
+  bindHead(s);
+  s.on('message:new', m => {
+    if (!headOn() || !me || m.sender_id === me.id || (cur && cur.id === m.conv_id)) return;
+    if (headPanel) { if (headConv === m.conv_id) attempt(fillHead); return; }
+    headCount = headConv === m.conv_id ? headCount + 1 : 1; headConv = m.conv_id;
+    setTimeout(() => { if (headConv && !headPanel) { paintHead(); bubble.hidden = false; } }, 300);
+  });
+};
+const openForHead = loadMessages;
+loadMessages = () => { if (cur && cur.id === headConv) removeHead(); return openForHead(); };
+const logoutHead = logout;
+logout = () => { removeHead(); logoutHead(); };
+const gearHead = gear.onclick;
+gear.onclick = () => {
+  gearHead();
+  option(headOn() ? '💭 فقاعة المحادثة: مفعّلة' : '💭 فقاعة المحادثة: متوقفة', () => { localStorage.setItem('heads', headOn() ? '0' : '1'); if (!headOn()) removeHead(); closeModal(); toast(headOn() ? 'فُعّلت الفقاعة' : 'أُوقفت الفقاعة'); });
 };
 
 /* ---------- تشغيل ---------- */
